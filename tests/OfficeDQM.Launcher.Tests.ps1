@@ -610,18 +610,22 @@ Describe 'TC-11 GUI khong con Anchor o man 1; moi o man 1 lay toa do/kich thuoc 
                 if ($ctl -is [System.Management.Automation.Language.VariableExpressionAst]) { $ctlName = ($ctl.VariablePath.UserPath -replace $strip, '') }
                 [pscustomobject]@{ Rect = $rectName; Control = $ctlName }
             })
+        # Bang cap chuan (o layout -> ten bien control), khoa cung cho CA 15 o: 8 o co san + 7 o nhan/chu thich dung bien rieng.
+        $expected = @{
+            HostLabel = 'LblHost'; HostBox = 'TxtHost'; PortLabel = 'LblPort'; PortBox = 'NumPort'; Hint = 'LblKmsHint'
+            SuiteLabel = 'LblSuite'; SuiteBox = 'CmbSuite'; EditionLabel = 'LblEdition'; EditionBox = 'CmbEdition'
+            LangLabel = 'LblLang'; LangBox = 'CmbLang'; VisioCheck = 'ChkVisio'; ProjectCheck = 'ChkProject'
+            AdvancedGroup = 'GrpAdvanced'; AdvancedWarn = 'LblWinWarn'
+        }
+        # Moi loi goi Set-GuiRect phai la mot cap (Control <bien>, Rect <bien layout>.<o>) doc duoc; khong co loi goi thua/khac.
+        $script:setRectCalls.Count | Should -Be 15 -Because 'dung 15 loi goi Set-GuiRect, khong them loi goi nao khac'
+        @($pairs | Where-Object { -not $_.Rect -or -not $_.Control }).Count | Should -Be 0 -Because 'moi Set-GuiRect phai co -Control <bien> va -Rect <bien layout>.<o>'
         $mine = @($pairs | Where-Object { $_.Rect -eq $Name })
         $mine.Count | Should -Be 1 -Because "phai co dung 1 loi goi Set-GuiRect cho o $Name"
-        $ctlVar = $mine[0].Control
-        $ctlVar | Should -Not -BeNullOrEmpty -Because "loi goi cua $Name phai co -Control <bien>"
-        # o co san: dung control da co; o nhan/chu thich moi: mot bien rieng, khong phai control co san
-        $existing = @{ HostBox = 'TxtHost'; PortBox = 'NumPort'; SuiteBox = 'CmbSuite'; EditionBox = 'CmbEdition'; LangBox = 'CmbLang'; VisioCheck = 'ChkVisio'; ProjectCheck = 'ChkProject'; AdvancedGroup = 'GrpAdvanced' }
-        if ($existing.ContainsKey($Name)) { $ctlVar | Should -BeExactly $existing[$Name] -Because "$Name phai dat cho $($existing[$Name])" }
-        else { $ctlVar | Should -Not -BeIn @($existing.Values) -Because "$Name la o rieng, khong duoc dung chung control co san" }
-        # khong control nao xuat hien o hai loi goi (case-insensitive), va du 15 cap
-        @($pairs | Where-Object { $_.Control -eq $ctlVar }).Count | Should -Be 1 -Because "control $ctlVar bi gan o nhieu hon mot loi goi"
-        @($pairs | Where-Object { $_.Rect }).Count | Should -Be 15
-        @($pairs | Where-Object { $_.Rect } | ForEach-Object { $_.Control.ToLowerInvariant() } | Select-Object -Unique).Count | Should -Be 15
+        $mine[0].Control | Should -Be $expected[$Name] -Because "$Name phai dat cho bien $($expected[$Name])"
+        # khong control nao xuat hien o hai loi goi (case-insensitive), du 15 control khac nhau
+        @($pairs | Where-Object { $_.Control -eq $expected[$Name] }).Count | Should -Be 1 -Because "control $($expected[$Name]) bi gan o nhieu hon mot loi goi"
+        @($pairs | ForEach-Object { $_.Control.ToLowerInvariant() } | Select-Object -Unique).Count | Should -Be 15
     }
     It 'o co san (TxtHost, NumPort, ChkVisio, ChkProject, GrpAdvanced, CmbSuite, CmbEdition, CmbLang) nam trong cac loi goi Set-GuiRect; khong gan lai Location/Size/Left/Top/Width/Height cho chung' {
         $joined = ($script:setRectCalls | ForEach-Object { $_.Extent.Text }) -join "`n"
