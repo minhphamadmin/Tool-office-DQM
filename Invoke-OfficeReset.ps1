@@ -1,16 +1,17 @@
 #Requires -Version 5.1
 <#
 .SYNOPSIS
-    Don sach Office/licensing cu, cai lai Office LTSC bang ODT va kich hoat qua KMS noi bo.
+    Don sach Office/licensing cu, cai lai Office (tai thang tu Microsoft CDN) va kich hoat Visio/Project qua KMS noi bo.
 .DESCRIPTION
     Chi goi cong cu goc Microsoft (SaRA GetHelpCmd.exe, slmgr.vbs, ospp.vbs, ODT setup.exe).
+    Microsoft 365 Apps (mac dinh) khong dung KMS; Visio/Project ban Volume kich hoat qua KMS noi bo.
     Xem README.md de biet day du tham so va quy trinh.
 .EXAMPLE
-    .\Invoke-OfficeReset.ps1 -KmsHost kms.congty.local -OfficeSourcePath \\fileserver\Office2021 -Product ProPlus,Visio
+    .\Invoke-OfficeReset.ps1 -AddOn Visio,Project -KmsHost kms.congty.local
 .EXAMPLE
-    .\Invoke-OfficeReset.ps1 -Steps Activate -KmsHost kms.congty.local
+    .\Invoke-OfficeReset.ps1 -Steps Activate -AddOn Visio,Project -KmsHost kms.congty.local
 .EXAMPLE
-    .\Invoke-OfficeReset.ps1 -KmsHost kms.congty.local -OfficeSourcePath D:\Office2021 -DryRun
+    .\Invoke-OfficeReset.ps1 -Suite LTSC -Edition 2021 -AddOn Visio -KmsHost kms.congty.local -DryRun
 #>
 [CmdletBinding()]
 param(
@@ -18,11 +19,16 @@ param(
     [string[]]$Steps = @('RemoveKeys', 'Cleanup', 'Install', 'Activate'),
     [string]$KmsHost,
     [int]$KmsPort = 1688,
-    [string]$OfficeSourcePath,
-    [ValidateSet('ProPlus', 'Visio', 'Project')]
-    [string[]]$Product = @('ProPlus'),
+    [ValidateSet('M365', 'LTSC', 'None')]
+    [string]$Suite = 'M365',
+    [ValidateSet('Visio', 'Project')]
+    [string[]]$AddOn = @(),
     [ValidateSet('2021', '2024')]
     [string]$Edition = '2021',
+    [string]$Channel,
+    [string]$Version,
+    [ValidateSet('64', '32')]
+    [string]$Architecture = '64',
     [string[]]$Language = @('en-us'),
     [string[]]$ExcludeApp = @(),
     [string]$SetupExe,

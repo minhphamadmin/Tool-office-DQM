@@ -12,35 +12,102 @@ Describe 'Test-KmsHostName' {
 }
 
 Describe 'New-OdtConfigXml' {
+    It 'khong co SourcePath/AllowCdnFallback: ODT tu tai tu Microsoft CDN' {
+        foreach ($args_ in @(@{ Suite = 'M365' }, @{ Suite = 'LTSC' }, @{ Suite = 'None'; AddOn = 'Visio' })) {
+            $x = [xml](New-OdtConfigXml @args_)
+            $x.Configuration.Add.HasAttribute('SourcePath') | Should -BeFalse
+            $x.Configuration.Add.HasAttribute('AllowCdnFallback') | Should -BeFalse
+        }
+    }
+    It 'mac dinh: Microsoft 365 Apps Retail, kenh Current, 64-bit, khong PIDKEY' {
+        $x = [xml](New-OdtConfigXml)
+        $x.Configuration.Add.Channel | Should -Be 'Current'
+        $x.Configuration.Add.OfficeClientEdition | Should -Be '64'
+        $x.Configuration.Add.Product.ID | Should -Be 'O365ProPlusRetail'
+        $x.Configuration.Add.Product.HasAttribute('PIDKEY') | Should -BeFalse
+    }
+    It 'M365 + Visio/Project Volume: cung kenh voi M365, add-on co GVLK' {
+        $x = [xml](New-OdtConfigXml -Suite M365 -Edition 2021 -AddOn Visio, Project -Channel MonthlyEnterprise)
+        $x.Configuration.Add.Channel | Should -Be 'MonthlyEnterprise'
+        $ids = $x.Configuration.Add.Product | ForEach-Object { $_.ID }
+        $ids | Should -Be @('O365ProPlusRetail', 'VisioPro2021Volume', 'ProjectPro2021Volume')
+        ($x.Configuration.Add.Product | Where-Object ID -eq 'ProjectPro2021Volume').PIDKEY | Should -Be 'FTNWT-C6WBT-8HMGF-K9PRX-QV9H8'
+        ($x.Configuration.Add.Product | Where-Object ID -eq 'VisioPro2021Volume').PIDKEY | Should -Be 'KNH8D-FGHT4-T8RK3-CTDYJ-K2HT4'
+    }
     It 'LTSC 2021 dung kenh PerpetualVL2021 va GVLK dung san pham' {
-        $x = [xml](New-OdtConfigXml -Edition 2021 -Product ProPlus, Visio, Project -SourcePath '\\srv\share')
+        $x = [xml](New-OdtConfigXml -Suite LTSC -Edition 2021 -AddOn Visio, Project)
         $x.Configuration.Add.Channel | Should -Be 'PerpetualVL2021'
-        $x.Configuration.Add.SourcePath | Should -Be '\\srv\share'
         $ids = $x.Configuration.Add.Product | ForEach-Object { $_.ID }
         $ids | Should -Be @('ProPlus2021Volume', 'VisioPro2021Volume', 'ProjectPro2021Volume')
-        ($x.Configuration.Add.Product | Where-Object ID -eq 'ProjectPro2021Volume').PIDKEY | Should -Be 'FTNWT-C6WBT-8HMGF-K9PRX-QV9H8'
     }
     It 'LTSC 2024 dung kenh PerpetualVL2024' {
-        $x = [xml](New-OdtConfigXml -Edition 2024 -Product ProPlus -SourcePath 'D:\o')
+        $x = [xml](New-OdtConfigXml -Suite LTSC -Edition 2024)
         $x.Configuration.Add.Channel | Should -Be 'PerpetualVL2024'
         $x.Configuration.Add.Product.ID | Should -Be 'ProPlus2024Volume'
     }
-    It 'khong cai san pham Retail / 365' {
-        (New-OdtConfigXml -Edition 2021 -Product ProPlus -SourcePath 'D:\o') | Should -Not -Match 'Retail'
+    It 'LTSC tu choi kenh khac kenh Perpetual' {
+        { New-OdtConfigXml -Suite LTSC -Edition 2021 -Channel Current } | Should -Throw '*PerpetualVL2021*'
+    }
+    It 'M365 tu choi kenh la' {
+        { New-OdtConfigXml -Suite M365 -Channel Foo } | Should -Throw '*khong hop le*'
+    }
+    It 'Suite None can it nhat mot AddOn; chi Visio mac dinh kenh Perpetual' {
+        { New-OdtConfigXml -Suite None } | Should -Throw '*AddOn*'
+        ([xml](New-OdtConfigXml -Suite None -Edition 2024 -AddOn Project)).Configuration.Add.Channel | Should -Be 'PerpetualVL2024'
+    }
+    It 'Version dung dinh dang moi duoc them vao, sai dinh dang bi tu choi' {
+        ([xml](New-OdtConfigXml -Version '16.0.17328.20162' -Channel Current)).Configuration.Add.Version | Should -Be '16.0.17328.20162'
+        ([xml](New-OdtConfigXml)).Configuration.Add.HasAttribute('Version') | Should -BeFalse
+        { New-OdtConfigXml -Version '16.0; calc' } | Should -Throw
+    }
+    It 'Architecture 32 duoc ghi vao OfficeClientEdition' {
+        ([xml](New-OdtConfigXml -Architecture 32)).Configuration.Add.OfficeClientEdition | Should -Be '32'
+    }
+    It 'Language: nhieu ngon ngu, MatchOS co Fallback, gia tri la bi tu choi' {
+        $x = [xml](New-OdtConfigXml -Language vi-vn, en-us)
+        @($x.Configuration.Add.Product.Language).ID | Should -Be @('vi-vn', 'en-us')
+        $m = [xml](New-OdtConfigXml -Language MatchOS)
+        $m.Configuration.Add.Product.Language.Fallback | Should -Be 'en-us'
+        { New-OdtConfigXml -Language 'en-us"/><x' } | Should -Throw
     }
     It 'Display None mac dinh, Full khi -ShowUI' {
-        ([xml](New-OdtConfigXml -Edition 2021 -Product ProPlus -SourcePath 'D:\o')).Configuration.Display.Level | Should -Be 'None'
-        ([xml](New-OdtConfigXml -Edition 2021 -Product ProPlus -SourcePath 'D:\o' -ShowUI)).Configuration.Display.Level | Should -Be 'Full'
+        ([xml](New-OdtConfigXml)).Configuration.Display.Level | Should -Be 'None'
+        ([xml](New-OdtConfigXml -ShowUI)).Configuration.Display.Level | Should -Be 'Full'
     }
-    It 'escape ky tu XML trong duong dan' {
-        $s = New-OdtConfigXml -Edition 2021 -Product ProPlus -SourcePath 'D:\a&b"<c>'
-        { [xml]$s } | Should -Not -Throw
-        ([xml]$s).Configuration.Add.SourcePath | Should -Be 'D:\a&b"<c>'
-    }
-    It 'ExcludeApp chi ap dung cho ProPlus' {
-        $x = [xml](New-OdtConfigXml -Edition 2021 -Product ProPlus, Visio -SourcePath 'D:\o' -ExcludeApp Groove, Lync)
-        @(($x.Configuration.Add.Product | Where-Object ID -eq 'ProPlus2021Volume').ExcludeApp).Count | Should -Be 2
+    It 'ExcludeApp chi ap dung cho bo ung dung chinh, khong cho Visio/Project; ID la bi tu choi' {
+        $x = [xml](New-OdtConfigXml -AddOn Visio -ExcludeApp Groove, Lync)
+        @(($x.Configuration.Add.Product | Where-Object ID -eq 'O365ProPlusRetail').ExcludeApp).Count | Should -Be 2
         ($x.Configuration.Add.Product | Where-Object ID -eq 'VisioPro2021Volume').ExcludeApp | Should -BeNullOrEmpty
+        { New-OdtConfigXml -ExcludeApp 'Word"/>' } | Should -Throw
+    }
+    It 'khong co khai bao encoding (file duoc ghi UTF-8, khai bao utf-16 se lech)' {
+        (New-OdtConfigXml) | Should -Not -Match '<\?xml'
+    }
+    It 'escape ky tu XML trong LogPath' {
+        $s = New-OdtConfigXml -LogPath 'D:\a&b"<c>'
+        { [xml]$s } | Should -Not -Throw
+        ([xml]$s).Configuration.Logging.Path | Should -Be 'D:\a&b"<c>'
+    }
+}
+
+Describe 'Get-OdtDownloadUrl' {
+    It 'lay link officedeploymenttool_*.exe tren download.microsoft.com' {
+        $html = '<a href="https://download.microsoft.com/download/6c1eeb25-cf8b-41d9-8d0d-cc1dbc032140/officedeploymenttool_20527-20150.exe">x</a>'
+        Get-OdtDownloadUrl -Html $html | Should -Be 'https://download.microsoft.com/download/6c1eeb25-cf8b-41d9-8d0d-cc1dbc032140/officedeploymenttool_20527-20150.exe'
+    }
+    It 'bo qua host la hoac khong co link' {
+        Get-OdtDownloadUrl -Html '<a href="https://evil.example/download/x/officedeploymenttool_1-2.exe">x</a>' | Should -BeNullOrEmpty
+        Get-OdtDownloadUrl -Html 'http://download.microsoft.com/download/x/officedeploymenttool_1-2.exe' | Should -BeNullOrEmpty
+        Get-OdtDownloadUrl -Html '' | Should -BeNullOrEmpty
+    }
+}
+
+Describe 'Test-OsppKmsProduct' {
+    It 'nhan ra san pham Volume KMS va bo qua Microsoft 365' {
+        $vl = [pscustomobject]@{ Name = 'Office 21, Office21VisioPro2021R_KMS_Client edition'; Description = 'Office 21, RETAIL(KMS_Client) channel' }
+        $m365 = [pscustomobject]@{ Name = 'Office 16, Office16O365ProPlusR_Subscription edition'; Description = 'Office 16, TIMEBASED_SUB channel' }
+        Test-OsppKmsProduct -Item $vl | Should -BeTrue
+        Test-OsppKmsProduct -Item $m365 | Should -BeFalse
     }
 }
 
@@ -102,10 +169,20 @@ Describe 'SaRA output' {
 
 Describe 'Invoke-OfficeReset tham so' {
     It 'thieu -KmsHost khi chay buoc Activate thi bao loi' {
-        { Invoke-OfficeReset -Steps Activate -DryRun -LogFolder $TestDrive } | Should -Throw '*KmsHost*'
+        { Invoke-OfficeReset -Steps Activate -AddOn Visio -DryRun -LogFolder $TestDrive } | Should -Throw '*KmsHost*'
     }
-    It 'thieu -OfficeSourcePath khi chay buoc Install thi bao loi' {
-        { Invoke-OfficeReset -Steps Install -DryRun -LogFolder $TestDrive } | Should -Throw '*OfficeSourcePath*'
+    It 'Microsoft 365 thuan (khong AddOn) bo qua Activate, khong can -KmsHost' {
+        $r = Invoke-OfficeReset -Steps Activate -DryRun -LogFolder $TestDrive
+        $r.Success | Should -BeTrue
+        @($r.Steps).Count | Should -Be 0
+    }
+    It 'kiem tra tham so cai dat ngay tu dau (kenh sai) truoc khi go gi' {
+        { Invoke-OfficeReset -Steps RemoveKeys, Install -Suite LTSC -Channel Current -DryRun -LogFolder $TestDrive } | Should -Throw '*PerpetualVL2021*'
+    }
+    It 'DryRun cai M365 + Visio khong can nguon local va khong goi mang' {
+        $r = Invoke-OfficeReset -Steps Install -AddOn Visio -DryRun -LogFolder $TestDrive
+        $r.Success | Should -BeTrue
+        (Get-Content -LiteralPath $r.LogFile -Raw) | Should -Match 'DRY-RUN\] Se chay: .*/configure'
     }
 }
 
@@ -164,10 +241,10 @@ Describe 'Assert-DqmKmsReachable' {
 
 Describe 'Invoke-OfficeReset kiem tra KmsHost som' {
     It 'tu choi KmsHost co ky tu nguy hiem ngay tu dau' {
-        { Invoke-OfficeReset -Steps Activate -KmsHost 'x;calc' -DryRun -LogFolder $TestDrive } | Should -Throw '*khong hop le*'
+        { Invoke-OfficeReset -Steps Activate -AddOn Visio -KmsHost 'x;calc' -DryRun -LogFolder $TestDrive } | Should -Throw '*khong hop le*'
     }
     It 'tu choi cong ngoai khoang ngay tu dau' {
-        { Invoke-OfficeReset -Steps Activate -KmsHost 'kms01' -KmsPort 70000 -DryRun -LogFolder $TestDrive } | Should -Throw '*Cong KMS khong hop le*'
+        { Invoke-OfficeReset -Steps Activate -AddOn Visio -KmsHost 'kms01' -KmsPort 70000 -DryRun -LogFolder $TestDrive } | Should -Throw '*Cong KMS khong hop le*'
     }
 }
 

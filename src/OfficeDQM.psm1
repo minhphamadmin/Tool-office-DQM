@@ -1,6 +1,6 @@
 #Requires -Version 5.1
 <#
-    OfficeDQM - quy trinh don sach / cai lai / kich hoat Office LTSC qua KMS noi bo.
+    OfficeDQM - quy trinh don sach / cai lai Office (tai thang tu Microsoft CDN) / kich hoat Visio-Project qua KMS noi bo.
     Chi goi cong cu goc cua Microsoft: GetHelpCmd.exe (SaRA), slmgr.vbs, ospp.vbs, ODT setup.exe.
     Khong tu sua registry, khong ghi de kho licensing, khong dong goi/lam roi ma.
 #>
@@ -9,13 +9,21 @@ Set-StrictMode -Version 2.0
 
 $script:SaraDownloadUrl = 'https://aka.ms/SaRA_EnterpriseVersionFiles'
 $script:SaraMaxAgeDays  = 90
+$script:OdtDownloadPage = 'https://www.microsoft.com/en-us/download/details.aspx?id=49117'
+$script:OfficeCdnHost   = 'officecdn.microsoft.com'
+$script:OdtHost         = 'download.microsoft.com'
 $script:LogFile         = $null
 $script:LogSink         = $null
 $script:CancelRequested = $false
 $script:DryRun          = $false
 
-# Khoa GVLK la khoa client cong khai cua Microsoft (khong kich hoat duoc neu khong co KMS host).
-# Nguon: https://learn.microsoft.com/office/volume-license-activation/gvlks
+# Microsoft 365 Apps (Retail) khong dung KMS - kich hoat bang dang nhap tai khoan.
+$script:M365ProductId    = 'O365ProPlusRetail'
+$script:M365DefaultChannel = 'Current'
+$script:M365Channels     = @('Current', 'CurrentPreview', 'MonthlyEnterprise', 'SemiAnnual', 'SemiAnnualPreview')
+
+# Ban Volume (LTSC ProPlus, Visio, Project) kich hoat bang KMS. Khoa GVLK la khoa client cong khai cua Microsoft
+# (khong kich hoat duoc neu khong co KMS host). Nguon: https://learn.microsoft.com/office/volume-license-activation/gvlks
 $script:OfficeCatalog = @{
     '2021' = @{
         Channel  = 'PerpetualVL2021'
@@ -212,8 +220,9 @@ function ConvertFrom-OsppStatus {
     foreach ($l in $Output) {
         if ($l -match '^\s*LICENSE NAME:\s*(.+)$') {
             if ($cur) { $items.Add([pscustomobject]$cur) }
-            $cur = [ordered]@{ Name = $Matches[1].Trim(); Status = ''; Last5 = ''; ErrorCode = '' }
+            $cur = [ordered]@{ Name = $Matches[1].Trim(); Description = ''; Status = ''; Last5 = ''; ErrorCode = '' }
         }
+        elseif ($cur -and $l -match '^\s*LICENSE DESCRIPTION:\s*(.+)$') { $cur.Description = $Matches[1].Trim() }
         elseif ($cur -and $l -match '^\s*LICENSE STATUS:\s*-*\s*([^-]+?)\s*-*\s*$') { $cur.Status = $Matches[1].Trim() }
         elseif ($cur -and $l -match 'Last 5 characters of installed product key:\s*(\S+)') { $cur.Last5 = $Matches[1].Trim() }
         elseif ($cur -and $l -match 'ERROR CODE:\s*(\S+)') { $cur.ErrorCode = $Matches[1].Trim() }
@@ -222,46 +231,83 @@ function ConvertFrom-OsppStatus {
     return $items.ToArray()
 }
 
-function New-OdtConfigXml {
-    <# Sinh configuration.xml cho Office Deployment Tool (LTSC Volume, GVLK, nguon cai noi bo). #>
+function Get-OdtChannel {
+    <# Chon kenh cap nhat cho ca khoi <Add>. Visio/Project Volume di cung M365 Apps phai CUNG kenh voi M365 Apps. #>
     param(
+        [Parameter(Mandatory)][ValidateSet('M365', 'LTSC', 'None')][string]$Suite,
         [Parameter(Mandatory)][ValidateSet('2021', '2024')][string]$Edition,
-        [Parameter(Mandatory)][ValidateSet('ProPlus', 'Visio', 'Project')][string[]]$Product,
-        [Parameter(Mandatory)][string]$SourcePath,
-        [string[]]$Language = @('en-us'),
+        [string]$Channel
+    )
+    $perpetual = $script:OfficeCatalog[$Edition].Channel
+    switch ($Suite) {
+        'M365' {
+            if (-not $Channel) { return $script:M365DefaultChannel }
+            if ($script:M365Channels -notcontains $Channel) { throw "Kenh '$Channel' khong hop le cho Microsoft 365 Apps. Chon: $($script:M365Channels -join ', ')." }
+            return $Channel
+        }
+        'LTSC' {
+            if ($Channel -and $Channel -ne $perpetual) { throw "Office LTSC $Edition bat buoc dung kenh $perpetual, khong dung '$Channel'." }
+            return $perpetual
+        }
+        default {
+            # Chi Visio/Project Volume: mac dinh kenh Perpetual; neu may con M365 Apps thi phai truyen -Channel trung kenh M365.
+            if (-not $Channel) { return $perpetual }
+            if ($Channel -ne $perpetual -and $script:M365Channels -notcontains $Channel) { throw "Kenh '$Channel' khong hop le." }
+            return $Channel
+        }
+    }
+}
+
+function New-OdtConfigXml {
+    <#
+        Sinh configuration.xml cho Office Deployment Tool. KHONG co SourcePath: ODT tu tai thang tu Office CDN cua Microsoft.
+        Suite: M365 (O365ProPlusRetail, khong KMS) | LTSC (ProPlus Volume, KMS) | None (chi Visio/Project Volume).
+        AddOn: Visio / Project ban Volume (GVLK, KMS).
+    #>
+    param(
+        [ValidateSet('M365', 'LTSC', 'None')][string]$Suite = 'M365',
+        [ValidateSet('2021', '2024')][string]$Edition = '2021',
+        [ValidateSet('Visio', 'Project')][string[]]$AddOn = @(),
+        [string]$Channel,
+        [ValidatePattern('^\d+\.\d+\.\d+\.\d+$')][string]$Version,
+        [ValidateSet('64', '32')][string]$Architecture = '64',
+        [ValidatePattern('^(?i:MatchOS|[a-z]{2,3}(-[a-z0-9]{2,8}){1,2})$')][string[]]$Language = @('en-us'),
+        [ValidateSet('Access', 'Excel', 'Groove', 'Lync', 'OneDrive', 'OneNote', 'Outlook', 'OutlookForWindows', 'PowerPoint', 'Publisher', 'Teams', 'Word')]
         [string[]]$ExcludeApp = @(),
         [string]$LogPath,
         [switch]$ShowUI
     )
+    if ($Suite -eq 'None' -and $AddOn.Count -eq 0) { throw 'Suite None can it nhat mot -AddOn (Visio/Project).' }
     $cat = $script:OfficeCatalog[$Edition]
     $doc = New-Object System.Xml.XmlDocument
     $root = $doc.AppendChild($doc.CreateElement('Configuration'))
     $add = $root.AppendChild($doc.CreateElement('Add'))
-    $add.SetAttribute('OfficeClientEdition', '64')
-    $add.SetAttribute('Channel', $cat.Channel)
-    $add.SetAttribute('SourcePath', $SourcePath)
-    $add.SetAttribute('AllowCdnFallback', 'FALSE')
-    # ProPlus dung truoc de no quyet dinh First Run Experience.
-    foreach ($key in @('ProPlus', 'Visio', 'Project')) {
-        if ($Product -notcontains $key) { continue }
+    $add.SetAttribute('OfficeClientEdition', $Architecture)
+    $add.SetAttribute('Channel', (Get-OdtChannel -Suite $Suite -Edition $Edition -Channel $Channel))
+    if ($Version) { $add.SetAttribute('Version', $Version) }
+
+    $addProduct = {
+        param($Id, $Gvlk, [bool]$IsSuite)
         $p = $add.AppendChild($doc.CreateElement('Product'))
-        $p.SetAttribute('ID', $cat.Products[$key].Id)
-        $p.SetAttribute('PIDKEY', $cat.Products[$key].Gvlk)
+        $p.SetAttribute('ID', $Id)
+        if ($Gvlk) { $p.SetAttribute('PIDKEY', $Gvlk) }
         foreach ($lang in $Language) {
             $le = $p.AppendChild($doc.CreateElement('Language'))
             $le.SetAttribute('ID', $lang)
+            if ($lang -ieq 'MatchOS') { $le.SetAttribute('Fallback', 'en-us') }
         }
-        if ($key -eq 'ProPlus') {
+        if ($IsSuite) {
             foreach ($app in $ExcludeApp) {
                 $ex = $p.AppendChild($doc.CreateElement('ExcludeApp'))
                 $ex.SetAttribute('ID', $app)
             }
         }
     }
-    foreach ($prop in @(@('FORCEAPPSHUTDOWN', 'FALSE'), @('AUTOACTIVATE', '0'))) {
-        $pe = $root.AppendChild($doc.CreateElement('Property'))
-        $pe.SetAttribute('Name', $prop[0])
-        $pe.SetAttribute('Value', $prop[1])
+    # Bo ung dung dung truoc de no quyet dinh First Run Experience.
+    if ($Suite -eq 'M365') { & $addProduct $script:M365ProductId $null $true }
+    if ($Suite -eq 'LTSC') { & $addProduct $cat.Products.ProPlus.Id $cat.Products.ProPlus.Gvlk $true }
+    foreach ($key in @('Visio', 'Project')) {
+        if ($AddOn -contains $key) { & $addProduct $cat.Products[$key].Id $cat.Products[$key].Gvlk $false }
     }
     $null = $root.AppendChild($doc.CreateElement('RemoveMSI'))
     $disp = $root.AppendChild($doc.CreateElement('Display'))
@@ -272,12 +318,30 @@ function New-OdtConfigXml {
         $lg.SetAttribute('Level', 'Standard')
         $lg.SetAttribute('Path', $LogPath)
     }
+    # Bo khai bao <?xml encoding=...>: StringWriter mac dinh ghi utf-16 nhung file duoc luu UTF-8, ODT co the tu choi.
+    $settings = New-Object System.Xml.XmlWriterSettings
+    $settings.Indent = $true
+    $settings.OmitXmlDeclaration = $true
     $sw = New-Object System.IO.StringWriter
-    $xw = New-Object System.Xml.XmlTextWriter($sw)
-    $xw.Formatting = 'Indented'
+    $xw = [System.Xml.XmlWriter]::Create($sw, $settings)
     $doc.Save($xw)
     $xw.Close()
     return $sw.ToString()
+}
+
+function Get-OdtDownloadUrl {
+    <# Tim link officedeploymenttool_*.exe tren trang Download Center cua Microsoft. Chi chap nhan host download.microsoft.com (https). #>
+    param([Parameter(Mandatory)][AllowEmptyString()][string]$Html)
+    $m = [regex]::Matches($Html, 'https://download\.microsoft\.com/download/[A-Za-z0-9\-/]+/officedeploymenttool_[0-9\-]+\.exe')
+    if ($m.Count -eq 0) { return $null }
+    return $m[0].Value
+}
+
+function Test-OsppKmsProduct {
+    <# San pham Volume (KMS/MAK) trong ket qua /dstatus. Microsoft 365 Apps (TIMEBASED_SUB) khong thuoc nhom nay. #>
+    param([Parameter(Mandatory)]$Item)
+    if ($Item.Description -match 'TIMEBASED_SUB|Subscription' -or $Item.Name -match 'Subscription') { return $false }
+    return [bool]($Item.Name -match 'KMS|MAK|Volume' -or $Item.Description -match 'KMS|MAK|VOLUME')
 }
 
 function Test-KmsHostName {
@@ -290,22 +354,46 @@ function Test-KmsHostName {
 
 #region Tim cong cu
 
-function Test-KmsConnection {
-    # Thu mo ket noi TCP toi KMS host:port. Tra ve $true/$false, khong nem loi.
+function Test-TcpConnection {
+    # Thu mo ket noi TCP toi host:port. Tra ve $true/$false, khong nem loi.
     param(
-        [Parameter(Mandatory)][string]$KmsHost,
-        [int]$KmsPort = 1688,
+        [Parameter(Mandatory)][string]$HostName,
+        [Parameter(Mandatory)][int]$Port,
         [int]$TimeoutMs = 5000
     )
     $client = New-Object System.Net.Sockets.TcpClient
     try {
-        $iar = $client.BeginConnect($KmsHost, $KmsPort, $null, $null)
+        $iar = $client.BeginConnect($HostName, $Port, $null, $null)
         if (-not $iar.AsyncWaitHandle.WaitOne($TimeoutMs)) { return $false }
         $client.EndConnect($iar)
         return [bool]$client.Connected
     }
     catch { return $false }
     finally { $client.Close() }
+}
+
+function Test-KmsConnection {
+    param(
+        [Parameter(Mandatory)][string]$KmsHost,
+        [int]$KmsPort = 1688,
+        [int]$TimeoutMs = 5000
+    )
+    return (Test-TcpConnection -HostName $KmsHost -Port $KmsPort -TimeoutMs $TimeoutMs)
+}
+
+function Assert-DqmInternet {
+    # Cai Office tai thang tu Microsoft CDN nen phai co Internet; dung som (nem loi) neu khong toi duoc. DryRun chi in ra.
+    param([switch]$NeedOdtDownload)
+    $hosts = @($script:OfficeCdnHost)
+    if ($NeedOdtDownload) { $hosts += $script:OdtHost }
+    if ($script:DryRun) { Write-DqmLog "[DryRun] se kiem tra ket noi HTTPS toi: $($hosts -join ', ')"; return }
+    foreach ($h in $hosts) {
+        Write-DqmLog "Kiem tra ket noi HTTPS toi ${h}:443 ..."
+        if (-not (Test-TcpConnection -HostName $h -Port 443)) {
+            throw "Khong ket noi duoc toi Microsoft (${h}:443), kiem tra Internet/proxy/tuong lua truoc khi cai Office."
+        }
+    }
+    Write-DqmLog 'Ket noi Internet toi Microsoft OK.' 'OK'
 }
 
 function Assert-DqmKmsReachable {
@@ -370,6 +458,36 @@ function Get-SaraCmd {
     if ($age -gt $script:SaraMaxAgeDays) {
         throw ("GetHelpCmd.exe da qua {0} ngay (>{1}) nen se khong chay. Tai ban moi tu {2}" -f [int]$age, $script:SaraMaxAgeDays, $script:SaraDownloadUrl)
     }
+    return $exe
+}
+
+function Get-OdtSetup {
+    <# Tra ve duong dan setup.exe cua ODT da kiem tra chu ky Microsoft. Khong co -SetupExe thi tai ban moi nhat tu Download Center. #>
+    param([string]$SetupExe, [string]$WorkFolder)
+    if ($SetupExe) {
+        if (-not (Test-Path -LiteralPath $SetupExe)) { throw "Khong thay ODT setup.exe tai '$SetupExe'." }
+        Assert-MicrosoftSigned -Path $SetupExe
+        return $SetupExe
+    }
+    Write-DqmLog "Tim ban ODT moi nhat tai $script:OdtDownloadPage"
+    if ($script:DryRun) {
+        Write-DqmLog '[DRY-RUN] Bo qua tai ODT.'
+        return 'setup.exe'
+    }
+    [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
+    $page = Invoke-WebRequest -Uri $script:OdtDownloadPage -UseBasicParsing
+    $url = Get-OdtDownloadUrl -Html ([string]$page.Content)
+    if (-not $url) { throw "Khong tim thay link tai ODT tren $script:OdtDownloadPage. Tai ODT thu cong roi truyen -SetupExe." }
+    $pkg = Join-Path $WorkFolder 'officedeploymenttool.exe'
+    $dir = Join-Path $WorkFolder 'ODT'
+    Write-DqmLog "Tai ODT: $url"
+    Invoke-WebRequest -Uri $url -OutFile $pkg -UseBasicParsing
+    Assert-MicrosoftSigned -Path $pkg
+    $r = Invoke-NativeCommand -FilePath $pkg -ArgumentList @('/quiet', "/extract:$dir") -TimeoutSec 300
+    if ($r.ExitCode -ne 0) { throw "Giai nen ODT that bai (exit $($r.ExitCode))." }
+    $exe = Join-Path $dir 'setup.exe'
+    if (-not (Test-Path -LiteralPath $exe)) { throw 'Goi ODT khong chua setup.exe.' }
+    Assert-MicrosoftSigned -Path $exe
     return $exe
 }
 
@@ -439,36 +557,43 @@ function Invoke-DqmOfficeCleanup {
 }
 
 function Invoke-DqmOfficeInstall {
-    <# Buoc 3 - Office Deployment Tool cai lai tu nguon noi bo. #>
+    <# Buoc 3 - Office Deployment Tool cai lai, tai thang tu Microsoft CDN (khong dung nguon local/UNC). #>
     param(
-        [Parameter(Mandatory)][string]$OfficeSourcePath,
-        [Parameter(Mandatory)][string[]]$Product,
+        [string]$Suite = 'M365',
         [string]$Edition = '2021',
+        [string[]]$AddOn = @(),
+        [string]$Channel,
+        [string]$Version,
+        [string]$Architecture = '64',
         [string[]]$Language = @('en-us'),
         [string[]]$ExcludeApp = @(),
         [string]$SetupExe,
         [string]$WorkFolder,
         [switch]$ShowUI
     )
-    Write-DqmLog '=== BUOC 3: CAI LAI OFFICE BANG ODT ===' 'INFO'
-    if (-not $SetupExe) { $SetupExe = Join-Path $OfficeSourcePath 'setup.exe' }
-    if (-not $script:DryRun) {
-        if (-not (Test-Path -LiteralPath $SetupExe)) { throw "Khong thay ODT setup.exe tai '$SetupExe'." }
-        if (-not (Test-Path -LiteralPath (Join-Path $OfficeSourcePath 'Office\Data'))) {
-            throw "Nguon '$OfficeSourcePath' thieu thu muc Office\Data (chay 'setup.exe /download' truoc)."
-        }
-        Assert-MicrosoftSigned -Path $SetupExe
+    Write-DqmLog '=== BUOC 3: CAI LAI OFFICE BANG ODT (tai tu Microsoft CDN) ===' 'INFO'
+    $xmlParams = @{
+        Suite = $Suite; Edition = $Edition; AddOn = $AddOn; Architecture = $Architecture
+        Language = $Language; ExcludeApp = $ExcludeApp; LogPath = $WorkFolder; ShowUI = $ShowUI
     }
+    if ($Channel) { $xmlParams.Channel = $Channel }
+    if ($Version) { $xmlParams.Version = $Version }
+    $xml = New-OdtConfigXml @xmlParams
+
+    Assert-DqmInternet -NeedOdtDownload:(-not $SetupExe)
+    $setup = Get-OdtSetup -SetupExe $SetupExe -WorkFolder $WorkFolder
+
     $xmlPath = Join-Path $WorkFolder 'configuration.xml'
-    $xml = New-OdtConfigXml -Edition $Edition -Product $Product -SourcePath $OfficeSourcePath `
-        -Language $Language -ExcludeApp $ExcludeApp -LogPath $WorkFolder -ShowUI:$ShowUI
     Set-Content -LiteralPath $xmlPath -Value $xml -Encoding UTF8
     Write-DqmLog "Da tao $xmlPath"
 
-    $r = Invoke-NativeCommand -FilePath $SetupExe -ArgumentList @('/configure', $xmlPath) -TimeoutSec 7200
+    $r = Invoke-NativeCommand -FilePath $setup -ArgumentList @('/configure', $xmlPath) -TimeoutSec 7200
     if ($r.DryRun) { return }
     if ($r.ExitCode -ne 0) { throw "ODT setup.exe that bai (exit $($r.ExitCode)). Xem log ODT trong $WorkFolder" }
     Write-DqmLog 'ODT cai xong.' 'OK'
+    if ($Suite -eq 'M365') {
+        Write-DqmLog 'Microsoft 365 Apps khong kich hoat bang KMS: mo Word > File > Account > Sign in bang tai khoan co ban quyen.' 'INFO'
+    }
 }
 
 function Invoke-DqmOfficeActivate {
@@ -496,15 +621,19 @@ function Invoke-DqmOfficeActivate {
     $st = Invoke-NativeCommand -FilePath $cscript -ArgumentList @('//nologo', $ospp, '/dstatus') -TimeoutSec 120
     if ($st.DryRun) { return }
 
-    $items = @(ConvertFrom-OsppStatus -Output $st.Output)
+    $all = @(ConvertFrom-OsppStatus -Output $st.Output)
+    foreach ($i in ($all | Where-Object { -not (Test-OsppKmsProduct -Item $_) })) {
+        Write-DqmLog ("  {0}: bo qua (khong phai ban Volume/KMS - Microsoft 365 kich hoat bang dang nhap)" -f $i.Name)
+    }
+    $items = @($all | Where-Object { Test-OsppKmsProduct -Item $_ })
+    if ($items.Count -eq 0) { throw 'ospp /dstatus khong thay san pham Volume nao - kich hoat chua thanh cong.' }
     $bad = @($items | Where-Object { $_.Status -ne 'LICENSED' })
-    if ($items.Count -eq 0) { throw 'ospp /dstatus khong tra san pham nao - kich hoat chua thanh cong.' }
     foreach ($i in $items) { Write-DqmLog ("  {0}: {1}" -f $i.Name, $i.Status) $(if ($i.Status -eq 'LICENSED') { 'OK' } else { 'WARN' }) }
     if ($bad.Count -gt 0) {
         $null = Invoke-NativeCommand -FilePath $cscript -ArgumentList @('//nologo', $ospp, '/dhistorykms') -TimeoutSec 120
         throw "$($bad.Count) san pham chua LICENSED. Xem log o tren (ma loi ospp /ddescr:<ma>)."
     }
-    Write-DqmLog 'Tat ca san pham Office da LICENSED qua KMS noi bo.' 'OK'
+    Write-DqmLog 'Tat ca san pham Volume (Visio/Project/LTSC) da LICENSED qua KMS noi bo.' 'OK'
 }
 
 #endregion
@@ -512,7 +641,7 @@ function Invoke-DqmOfficeActivate {
 function Invoke-OfficeReset {
     <#
     .SYNOPSIS
-        Chay quy trinh: xoa key cu -> SaRA don sach -> ODT cai lai -> kich hoat KMS noi bo.
+        Chay quy trinh: xoa key cu -> SaRA don sach -> ODT cai lai (tai tu Microsoft CDN) -> kich hoat KMS noi bo (chi ban Volume).
     #>
     [CmdletBinding()]
     param(
@@ -520,11 +649,16 @@ function Invoke-OfficeReset {
         [string[]]$Steps = @('RemoveKeys', 'Cleanup', 'Install', 'Activate'),
         [string]$KmsHost,
         [int]$KmsPort = 1688,
-        [string]$OfficeSourcePath,
-        [ValidateSet('ProPlus', 'Visio', 'Project')]
-        [string[]]$Product = @('ProPlus'),
+        [ValidateSet('M365', 'LTSC', 'None')]
+        [string]$Suite = 'M365',
+        [ValidateSet('Visio', 'Project')]
+        [string[]]$AddOn = @(),
         [ValidateSet('2021', '2024')]
         [string]$Edition = '2021',
+        [string]$Channel,
+        [string]$Version,
+        [ValidateSet('64', '32')]
+        [string]$Architecture = '64',
         [string[]]$Language = @('en-us'),
         [string[]]$ExcludeApp = @(),
         [string]$SetupExe,
@@ -540,25 +674,41 @@ function Invoke-OfficeReset {
         $log = Initialize-DqmLog -Folder $LogFolder -Sink $LogSink
         Write-DqmLog "Log: $log"
 
-        if ($Steps -contains 'Install' -and -not $OfficeSourcePath) { throw 'Thieu -OfficeSourcePath (thu muc nguon cai Office, vd \\server\share\Office2021).' }
-        if ($Steps -contains 'Activate' -and -not $KmsHost) { throw 'Thieu -KmsHost (ten/IP KMS noi bo).' }
+        # Chi ban Volume (LTSC hoac Visio/Project Volume) moi dung KMS; Microsoft 365 Apps kich hoat bang dang nhap.
+        $needsKms = ($Suite -eq 'LTSC') -or ($AddOn.Count -gt 0)
+        $effectiveSteps = @($Steps)
+        if ($effectiveSteps -contains 'Activate' -and -not $needsKms) {
+            Write-DqmLog 'Bo qua buoc Activate: Microsoft 365 Apps khong dung KMS (kich hoat bang dang nhap). Them -AddOn Visio/Project hoac -Suite LTSC neu can KMS.' 'WARN'
+            $effectiveSteps = @($effectiveSteps | Where-Object { $_ -ne 'Activate' })
+        }
+        if ($effectiveSteps -contains 'Activate' -and -not $KmsHost) { throw 'Thieu -KmsHost (ten/IP KMS noi bo).' }
         if (-not $DryRun) {
             if (-not (Test-IsAdministrator)) { throw 'Can chay PowerShell bang quyen Administrator.' }
             if ([Environment]::Is64BitOperatingSystem -and -not [Environment]::Is64BitProcess) { throw 'Hay chay bang PowerShell 64-bit.' }
         }
 
-        if ($Steps -contains 'Activate') {
+        if ($effectiveSteps -contains 'Install') {
+            # Kiem tra tham so cai dat som (ham thuan), truoc cac buoc pha huy (go key/Office).
+            $xmlParams = @{ Suite = $Suite; Edition = $Edition; AddOn = $AddOn; Architecture = $Architecture; Language = $Language; ExcludeApp = $ExcludeApp }
+            if ($Channel) { $xmlParams.Channel = $Channel }
+            if ($Version) { $xmlParams.Version = $Version }
+            $null = New-OdtConfigXml @xmlParams
+        }
+        if ($effectiveSteps -contains 'Activate') {
             if (-not (Test-KmsHostName -Name $KmsHost)) { throw "Ten/IP KMS khong hop le: '$KmsHost'." }
             if ($KmsPort -lt 1 -or $KmsPort -gt 65535) { throw "Cong KMS khong hop le: $KmsPort." }
-            # Kiem tra som, truoc cac buoc pha huy (go key/Office), de khong bo do may neu KMS khong toi duoc.
-            if ($Steps.Count -gt 1) { Assert-DqmKmsReachable -KmsHost $KmsHost -KmsPort $KmsPort }
+        }
+        if ($effectiveSteps.Count -gt 1) {
+            # Kiem tra som (KMS + Internet toi Microsoft), truoc cac buoc pha huy, de khong bo do may neu khong toi duoc.
+            if ($effectiveSteps -contains 'Activate') { Assert-DqmKmsReachable -KmsHost $KmsHost -KmsPort $KmsPort }
+            if ($effectiveSteps -contains 'Install') { Assert-DqmInternet -NeedOdtDownload:(-not $SetupExe) }
         }
 
         $work = Join-Path ([IO.Path]::GetTempPath()) ('OfficeDQM_{0:yyyyMMdd_HHmmss}' -f (Get-Date))
         New-Item -ItemType Directory -Path $work -Force | Out-Null
 
         # Thu tu co dinh bat chap thu tu nguoi dung nhap: xoa key (can ospp con) -> SaRA -> cai -> kich hoat.
-        $order = @('RemoveKeys', 'Cleanup', 'Install', 'Activate') | Where-Object { $Steps -contains $_ }
+        $order = @('RemoveKeys', 'Cleanup', 'Install', 'Activate') | Where-Object { $effectiveSteps -contains $_ }
         $results = New-Object System.Collections.Generic.List[object]
         foreach ($s in $order) {
             try {
@@ -566,8 +716,9 @@ function Invoke-OfficeReset {
                 switch ($s) {
                     'RemoveKeys' { Invoke-DqmRemoveKeys -RemoveWindowsKey:$RemoveWindowsKey }
                     'Cleanup'    { Invoke-DqmOfficeCleanup -SaraPath $SaraPath -WorkFolder $work }
-                    'Install'    { Invoke-DqmOfficeInstall -OfficeSourcePath $OfficeSourcePath -Product $Product -Edition $Edition `
-                                       -Language $Language -ExcludeApp $ExcludeApp -SetupExe $SetupExe -WorkFolder $work -ShowUI:$ShowInstallUI }
+                    'Install'    { Invoke-DqmOfficeInstall -Suite $Suite -Edition $Edition -AddOn $AddOn -Channel $Channel -Version $Version `
+                                       -Architecture $Architecture -Language $Language -ExcludeApp $ExcludeApp -SetupExe $SetupExe `
+                                       -WorkFolder $work -ShowUI:$ShowInstallUI }
                     'Activate'   { Invoke-DqmOfficeActivate -KmsHost $KmsHost -KmsPort $KmsPort }
                 }
                 $results.Add([pscustomobject]@{ Step = $s; Success = $true; Error = $null })
@@ -585,5 +736,5 @@ function Invoke-OfficeReset {
     finally { $script:DryRun = $false; $script:LogSink = $null }
 }
 
-Export-ModuleMember -Function Invoke-OfficeReset, Request-DqmCancel, Test-KmsHostName, Test-KmsConnection, New-OdtConfigXml, `
-    ConvertFrom-OsppStatus, ConvertFrom-SaraOutput, Get-SaraResultKind, Invoke-NativeCommand, Initialize-DqmLog, ConvertTo-QuotedArgument
+Export-ModuleMember -Function Invoke-OfficeReset, Request-DqmCancel, Test-KmsHostName, Test-KmsConnection, Test-TcpConnection, New-OdtConfigXml, `
+    Get-OdtChannel, Get-OdtDownloadUrl, Test-OsppKmsProduct, ConvertFrom-OsppStatus, ConvertFrom-SaraOutput, Get-SaraResultKind, Invoke-NativeCommand, Initialize-DqmLog, ConvertTo-QuotedArgument
