@@ -40,8 +40,23 @@ BeforeAll {
         $cmds = @($eff | ForEach-Object { Get-CmdCommandPart -Line $_ })
         $p = New-Object System.Collections.Generic.List[string]
         if (@($cmds | Where-Object { $_ -match '(?i)^net\s+session\b' }).Count -eq 0) { $p.Add('thieu lenh net session (kiem tra quyen quan tri)') }
-        $uac = @($cmds | Where-Object { $_ -match '(?i)^"?(?:%SystemRoot%\\System32\\WindowsPowerShell\\v1\.0\\)?powershell(?:\.exe)?"?\s' -and $_ -match '(?i)\bStart-Process\b' -and $_ -match '(?i)-Verb\s+RunAs\b' -and $_ -match '%~f0' })
-        if ($uac.Count -eq 0) { $p.Add('thieu dong powershell ... Start-Process ... -Verb RunAs ... %~f0 (xin UAC)') }
+        # Dong powershell co -Command: duong dan khong duoc noi suy vao ma PowerShell (khong co '%' nao), qua bien moi truong DQM_SELF.
+        $psCmd = @($cmds | Where-Object { $_ -match '(?i)^"?(?:%SystemRoot%\\System32\\WindowsPowerShell\\v1\.0\\)?(?:powershell|pwsh)(?:\.exe)?"?\s' -and $_ -match '(?i)\s-(?:c|command)\b' })
+        $uac = @($psCmd | Where-Object { $_ -match '(?i)\bStart-Process\b' -and $_ -match '(?i)-Verb\s+RunAs\b' })
+        if ($uac.Count -eq 0) { $p.Add('thieu dong powershell -Command "Start-Process -FilePath $env:DQM_SELF -Verb RunAs" (xin UAC)') }
+        foreach ($u in $uac) {
+            if ($u -notmatch '(?i)-FilePath\s+\$env:DQM_SELF(?=[\s"]|$)') { $p.Add('dong UAC phai co -FilePath $env:DQM_SELF: ' + $u) }
+        }
+        foreach ($c in $psCmd) {
+            if ($c.Contains('%')) { $p.Add('dong powershell -Command khong duoc chua ky tu % (duong dan bi noi suy vao ma PowerShell): ' + $c) }
+        }
+        $setIdx = @(); $uacIdx = @()
+        for ($i = 0; $i -lt $eff.Count; $i++) {
+            if ($eff[$i] -match '(?i)^@?set\s+"DQM_SELF=%~f0"$') { $setIdx += $i }
+            if ($psCmd -contains $cmds[$i]) { $uacIdx += $i }
+        }
+        if ($setIdx.Count -ne 1) { $p.Add("can dung 1 dong lenh set `"DQM_SELF=%~f0`", dang co $($setIdx.Count)") }
+        elseif ($uacIdx.Count -gt 0 -and $setIdx[0] -gt $uacIdx[0]) { $p.Add('dong set "DQM_SELF=%~f0" phai dung truoc dong powershell -Command') }
         if (@($eff | Where-Object { $_ -match '(?i)^if\s+exist\s+"%SystemRoot%\\Sysnative\\WindowsPowerShell\\v1\.0\\powershell\.exe"\s+set\s+"?PS=' }).Count -eq 0) { $p.Add('thieu dong if exist Sysnative set PS=') }
         if (@($eff | Where-Object { $_ -match '(?i)^set\s+"?PS=%SystemRoot%\\System32\\WindowsPowerShell\\v1\.0\\powershell\.exe' }).Count -eq 0) { $p.Add('thieu dong set PS=...System32...') }
         $run = @($cmds | Where-Object { $_ -match '(?i)^"%PS%"' })
@@ -54,6 +69,43 @@ BeforeAll {
         }
         @($p)
     }
+    # Mo phong (khong can cmd.exe): cmd thay %~f0 bang duong dan vao tung dong lenh co hieu luc; lay DQM_SELF tu dong set; tach chuoi sau
+    # -Command (cmd/CommandLineToArgv: \" thanh "); chay ma PowerShell do voi Start-Process gia (chi ghi tham so). Tra ve FilePath/Verb/Error.
+    # Gioi han: khong chay cmd.exe nen khong mo phong & % ^ ! trong duong dan cua cmd, va viec tien trinh nang quyen nhan bien moi truong.
+    function Invoke-LaunchUacSimulation {
+        param([string]$Text, [string]$SelfPath)
+        $res = [pscustomobject]@{ FilePath = $null; Verb = $null; Calls = 0; Error = $null }
+        $exp = @(Get-EffectiveCmdLines -Text $Text | ForEach-Object { $_.Replace('%~f0', $SelfPath) })
+        $envBefore = $env:DQM_SELF
+        try {
+            Remove-Item Env:DQM_SELF -ErrorAction SilentlyContinue
+            foreach ($l in $exp) { if ((Get-CmdCommandPart -Line $l) -match '(?i)^set\s+"DQM_SELF=(.*)"\s*$') { $env:DQM_SELF = $Matches[1] } }
+            $line = $exp | Where-Object { (Get-CmdCommandPart -Line $_) -match '(?i)^"?(?:powershell|pwsh)(?:\.exe)?"?\s' -and $_ -match '(?i)\s-(?:c|command)\s' } | Select-Object -First 1
+            if (-not $line) { $res.Error = 'khong co dong powershell -Command'; return $res }
+            if ((Get-CmdCommandPart -Line $line) -notmatch '(?i)\s-(?:c|command)\s+"(.*)"\s*$') { $res.Error = 'khong tach duoc chuoi sau -Command'; return $res }
+            $code = $Matches[1] -replace '\\"', '"'
+            $script:uacSim = $res
+            function Start-Process {
+                param([Parameter(Position = 0)]$FilePath, $Verb, $ArgumentList)
+                $script:uacSim.Calls++; $script:uacSim.FilePath = $FilePath; $script:uacSim.Verb = $Verb
+            }
+            try { & ([scriptblock]::Create($code)) } catch { $res.Error = $_.Exception.Message }
+        }
+        finally {
+            if ($null -eq $envBefore) { Remove-Item Env:DQM_SELF -ErrorAction SilentlyContinue } else { $env:DQM_SELF = $envBefore }
+        }
+        $res
+    }
+    $script:oldLaunch = @(
+        '@echo off'
+        'net session >nul 2>&1'
+        'if %errorlevel% neq 0 ('
+        '    powershell -NoProfile -Command "Start-Process -FilePath \"%~f0\" -Verb RunAs"'
+        '    exit /b'
+        ')'
+        'set "PS=%SystemRoot%\System32\WindowsPowerShell\v1.0\powershell.exe"'
+        'if exist "%SystemRoot%\Sysnative\WindowsPowerShell\v1.0\powershell.exe" set "PS=%SystemRoot%\Sysnative\WindowsPowerShell\v1.0\powershell.exe"'
+        '"%PS%" -NoProfile -STA -ExecutionPolicy Bypass -File "%~dp0Gui\OfficeDQM-Gui.ps1"')
     # Kiem tra tinh (AST) cach GUI dung job nen: moi lan goi Receive-GuiJobResult phai co Close-GuiJob phia sau, cung khoi lenh
     # (ham/scriptblock). Chu thich, chuoi, goi sai thu tu hay sai khoi lenh khong tinh. Tra ve danh sach loi (rong = dat).
     function Get-GuiJobWiringProblems {
@@ -639,9 +691,10 @@ Describe 'TC-14 tep GUI hop le, khong ne AV' {
         $script:launch = Join-Path $script:Root 'Launch.cmd'
         $script:goodLaunch = @(
             '@echo off'
+            'set "DQM_SELF=%~f0"'
             'net session >nul 2>&1'
             'if %errorlevel% neq 0 ('
-            '    powershell -NoProfile -Command "Start-Process -FilePath ''%~f0'' -Verb RunAs"'
+            '    powershell -NoProfile -Command "Start-Process -FilePath $env:DQM_SELF -Verb RunAs"'
             '    exit /b'
             ')'
             'set "PS=%SystemRoot%\System32\WindowsPowerShell\v1.0\powershell.exe"'
@@ -702,18 +755,89 @@ Describe 'TC-14 tep GUI hop le, khong ne AV' {
         ($problems -join '|') | Should -Match '"%PS%"'
     }
     It 'fixture: bien dong lenh that quan trong thanh echo/call/rem/:: thi bi bat do (dong <Index>, tien to <Prefix>)' -ForEach @(
-        foreach ($idx in 1, 3, 6, 7, 8) { foreach ($pre in 'echo ', '@echo ', 'call echo ', 'rem ', ':: ', 'if 1==1 echo ') { @{ Index = $idx; Prefix = $pre } } }) {
+        foreach ($idx in 1, 2, 4, 7, 8, 9) { foreach ($pre in 'echo ', '@echo ', 'call echo ', 'rem ', ':: ', 'if 1==1 echo ') { @{ Index = $idx; Prefix = $pre } } }) {
         $lines = @($script:goodLaunch)
         $lines[$Index] = "$Prefix$($lines[$Index].Trim())"
         @(Get-LaunchCmdProblems -Text ($lines -join "`r`n")).Count | Should -BeGreaterThan 0
     }
-    It 'fixture: UAC chi dung lenh ngoai powershell hoac thieu %~f0 / -Verb RunAs thi bi bat do' {
-        $a = @($script:goodLaunch); $a[3] = '    cmd /c Start-Process -FilePath ''%~f0'' -Verb RunAs'
-        @(Get-LaunchCmdProblems -Text ($a -join "`r`n")).Count | Should -BeGreaterThan 0
-        $b = @($script:goodLaunch); $b[3] = '    powershell -NoProfile -Command "Start-Process -FilePath ''%~f0''"'
-        @(Get-LaunchCmdProblems -Text ($b -join "`r`n")).Count | Should -BeGreaterThan 0
-        $c = @($script:goodLaunch); $c[3] = '    powershell -NoProfile -Command "Start-Process -FilePath ''x.exe'' -Verb RunAs"'
-        @(Get-LaunchCmdProblems -Text ($c -join "`r`n")).Count | Should -BeGreaterThan 0
+    It 'fixture: UAC chi dung lenh ngoai powershell, thieu -Verb RunAs, -FilePath khong phai $env:DQM_SELF, hoac con noi suy % thi bi bat do' {
+        $bad = @(
+            '    cmd /c Start-Process -FilePath $env:DQM_SELF -Verb RunAs'
+            '    powershell -NoProfile -Command "Start-Process -FilePath $env:DQM_SELF"'
+            '    powershell -NoProfile -Command "Start-Process -FilePath ''x.exe'' -Verb RunAs"'
+            '    powershell -NoProfile -Command "Start-Process -FilePath $env:OTHER -Verb RunAs"'
+            '    powershell -NoProfile -Command "Start-Process -FilePath \"%~f0\" -Verb RunAs"'
+            '    powershell -NoProfile -Command "Start-Process -FilePath ''%~f0'' -Verb RunAs"'
+            '    powershell -NoProfile -Command "Start-Process -FilePath $env:DQM_SELF -ArgumentList ''%~dp0'' -Verb RunAs"')
+        foreach ($line in $bad) {
+            $a = @($script:goodLaunch); $a[4] = $line
+            @(Get-LaunchCmdProblems -Text ($a -join "`r`n")).Count | Should -BeGreaterThan 0 -Because $line
+        }
+    }
+    It 'fixture: dong set DQM_SELF thieu, sai ten/gia tri/dau nhay, trung lap, hoac dat sau dong UAC thi bi bat do' {
+        $noSet = @($script:goodLaunch | Where-Object { $_ -notmatch 'DQM_SELF=' })
+        @(Get-LaunchCmdProblems -Text ($noSet -join "`r`n")).Count | Should -BeGreaterThan 0
+        foreach ($line in 'set "DQM_SELF=%~dp0"', 'set DQM_SELF=%~f0', 'set "DQM_SELF2=%~f0"', 'set "DQM_SELF=%~f0 "', 'if exist x set "DQM_SELF=%~f0"') {
+            $a = @($script:goodLaunch); $a[1] = $line
+            @(Get-LaunchCmdProblems -Text ($a -join "`r`n")).Count | Should -BeGreaterThan 0 -Because $line
+        }
+        $dup = @($script:goodLaunch); $dup[1] = 'set "DQM_SELF=%~f0"' + "`r`n" + 'set "DQM_SELF=%~f0"'
+        @(Get-LaunchCmdProblems -Text ($dup -join "`r`n")).Count | Should -BeGreaterThan 0
+        $late = @($script:goodLaunch[0], $script:goodLaunch[2], $script:goodLaunch[3], $script:goodLaunch[4], $script:goodLaunch[1]) + @($script:goodLaunch[5..9])
+        @(Get-LaunchCmdProblems -Text ($late -join "`r`n")) -join '|' | Should -Match 'dung truoc'
+    }
+    It 'fixture: launcher cu (noi suy %~f0 vao ma PowerShell) bi bat do' {
+        $problems = @(Get-LaunchCmdProblems -Text ($script:oldLaunch -join "`r`n"))
+        $problems.Count | Should -BeGreaterThan 0
+        ($problems -join '|') | Should -Match 'DQM_SELF'
+    }
+    It 'mo phong: launcher dung chuan nhan ve dung nguyen van duong dan, Verb RunAs, khong loi (thu muc <Name>)' -ForEach @(
+        @{ Name = 'binh thuong'; Path = 'C:\Tools\OfficeDQM\Launch.cmd' }
+        @{ Name = 'khoang trang va (x86)'; Path = 'C:\Program Files (x86)\Office DQM\Launch.cmd' }
+        @{ Name = 'co $'; Path = 'C:\Users\Nam$Admin\Office-DQM\Launch.cmd' }
+        @{ Name = 'co $env:TEMP'; Path = 'C:\Test$env:TEMP\Launch.cmd' }
+        @{ Name = 'co $(...) (ma gia chi nem loi)'; Path = 'C:\Test$(throw ''INJECTED'')\Launch.cmd' }
+        @{ Name = 'co dau huyen'; Path = 'C:\Users\a`b\Launch.cmd' }
+        @{ Name = 'co dau huyen va $'; Path = 'C:\Users\a`$b\Launch.cmd' }
+        @{ Name = 'co dau nhay don'; Path = 'C:\Users\O''Brien\Launch.cmd' }
+        @{ Name = 'co ; , {} # @'; Path = 'C:\a;b,{c}#d@e\Launch.cmd' }
+        @{ Name = 'tieng Viet co dau'; Path = "C:\Th$([char]0x01B0) m$([char]0x1EE5)c\Launch.cmd" }) {
+        $r = Invoke-LaunchUacSimulation -Text ($script:goodLaunch -join "`r`n") -SelfPath $Path
+        $r.Error | Should -BeNullOrEmpty
+        $r.Calls | Should -Be 1
+        $r.FilePath | Should -BeExactly $Path
+        $r.Verb | Should -Be 'RunAs'
+    }
+    It 'mo phong: Launch.cmd that nhan ve dung nguyen van duong dan voi thu muc co $, dau huyen, $(...), dau nhay (thu muc <Name>)' -ForEach @(
+        @{ Name = 'co khoang trang'; Path = 'C:\Tools\Office DQM\Launch.cmd' }
+        @{ Name = 'co $'; Path = 'C:\Users\Nam$Admin\Office-DQM\Launch.cmd' }
+        @{ Name = 'co $(...)'; Path = 'C:\Test$(throw ''INJECTED'')\Launch.cmd' }
+        @{ Name = 'co dau huyen'; Path = 'C:\Users\a`b\Launch.cmd' }
+        @{ Name = 'co dau nhay don'; Path = 'C:\Users\O''Brien\Launch.cmd' }) {
+        $r = Invoke-LaunchUacSimulation -Text (Get-Content -LiteralPath $script:launch -Raw) -SelfPath $Path
+        $r.Error | Should -BeNullOrEmpty
+        $r.Calls | Should -Be 1
+        $r.FilePath | Should -BeExactly $Path
+        $r.Verb | Should -Be 'RunAs'
+    }
+    It 'mo phong khong bi lua: launcher cu voi thu muc co $ hoac dau huyen khong nhan ve dung duong dan (do)' -ForEach @(
+        @{ Path = 'C:\Users\Nam$Admin\Office-DQM\Launch.cmd' }
+        @{ Path = 'C:\Users\a`b\Launch.cmd' }
+        @{ Path = 'C:\Test$(throw ''INJECTED'')\Launch.cmd' }) {
+        $r = Invoke-LaunchUacSimulation -Text ($script:oldLaunch -join "`r`n") -SelfPath $Path
+        ($r.Error -or $r.FilePath -cne $Path) | Should -BeTrue
+    }
+    It 'mo phong khong bi lua: launcher cu voi thu muc binh thuong van nhan duoc (mo phong dung duoc voi cach cu khi khong co ky tu dac biet)' {
+        $r = Invoke-LaunchUacSimulation -Text ($script:oldLaunch -join "`r`n") -SelfPath 'C:\Tools\OfficeDQM\Launch.cmd'
+        $r.Error | Should -BeNullOrEmpty
+        $r.FilePath | Should -BeExactly 'C:\Tools\OfficeDQM\Launch.cmd'
+    }
+    It 'mo phong khong bi lua: dong set/UAC bien thanh echo/rem thi mo phong khong nhan duoc lenh Start-Process (do)' {
+        foreach ($idx in 1, 4) {
+            $a = @($script:goodLaunch); $a[$idx] = 'echo ' + $a[$idx].Trim()
+            $r = Invoke-LaunchUacSimulation -Text ($a -join "`r`n") -SelfPath 'C:\Tools\OfficeDQM\Launch.cmd'
+            ($r.Error -or $r.FilePath -cne 'C:\Tools\OfficeDQM\Launch.cmd') | Should -BeTrue -Because "dong $idx"
+        }
     }
     It 'Launch.cmd that: cac dong LENH co hieu luc (khong tinh rem/::/echo/call) co net session, UAC RunAs, chon Sysnative, goi dung PowerShell -STA -ExecutionPolicy Bypass -File' {
         Test-Path -LiteralPath $script:launch | Should -BeTrue
