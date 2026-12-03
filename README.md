@@ -72,13 +72,32 @@ Mở PowerShell **64-bit bằng quyền Administrator**:
 
 Mã thoát: `0` thành công, `1` có bước lỗi. Log đầy đủ nằm trong `-LogFolder`.
 
+## Dành cho người dùng cuối
+
+1. Tải gói ZIP của Office-DQM từ nơi chủ sở hữu gửi (không giải nén bằng cách chạy trực tiếp trong trình duyệt).
+2. Giải nén ZIP ra một thư mục bất kỳ trên ổ đĩa (ví dụ `C:\Tools\Office-DQM`).
+3. Bấm đúp **`Launch.cmd`** trong thư mục vừa giải nén, chọn **Yes** ở hộp thoại quyền quản trị (UAC).
+
+Bản này **chưa ký số** nên Windows SmartScreen có thể hiện cảnh báo một lần khi mở `Launch.cmd`: chọn "More info" → "Run anyway". Sau đó `Launch.cmd` tự gỡ chặn (Unblock-File) cả thư mục và chạy với `-ExecutionPolicy Bypass` (chỉ trong tiến trình đó), nên **không cần gõ lệnh `Unblock-File`** và không bị hỏi "Run once" (`R`) cho từng file `.ps1`/`.psm1`. Nếu máy bị chính sách nhóm (GPO) ép `ExecutionPolicy`, `Bypass` sẽ bị bỏ qua: liên hệ IT.
+
+Nếu chủ sở hữu có đặt file `kms.config.json` cạnh `Launch.cmd` thì ô "KMS host" và "Cổng" ở màn Cấu hình đã có sẵn giá trị; không có file thì ô để trống như trước.
+
+### Dành cho chủ sở hữu: cấu hình KMS có sẵn trong gói
+
+1. Sao chép `kms.config.example.json` thành `kms.config.json` (cùng thư mục với `Launch.cmd`).
+2. Sửa `KmsHost` thành tên/IP máy chủ KMS nội bộ thật và `KmsPort` (mặc định `1688`).
+3. Nén cả thư mục thành ZIP rồi phát cho người dùng.
+
+`kms.config.json` nằm trong `.gitignore`, **không đưa lên git** (repo công khai chỉ có file mẫu với host giả `kms.congty.local`); không ghi IP/tên KMS thật vào README, mã nguồn hay commit. File sai (JSON hỏng, host chứa ký tự lạ) bị bỏ qua và ô để trống; cổng sai thì dùng `1688`. Khi có cả file trong gói và cấu hình đã nhớ ở `%ProgramData%\OfficeDQM\config.json`, file trong gói được ưu tiên.
+
 ## Giao diện (GUI)
 
 Bấm đúp **`Launch.cmd`** → Windows hỏi quyền quản trị (UAC) → mở cửa sổ **Office-DQM** gồm 4 màn hình: **Cấu hình** (KMS host + cổng, bộ Office, phiên bản, Visio/Project, ngôn ngữ; mục "Nâng cao" có "Gỡ cả key Windows", mặc định tắt) → **Xác nhận** ([Bắt đầu] / [Chạy thử (DryRun)] / [Quay lại]) → **Tiến trình** (4 bước, log màu, [Hủy] chỉ có hiệu lực cuối bước đang chạy, cửa sổ không bị treo) → **Kết quả** (trạng thái `LICENSED`, hoặc bước lỗi + gợi ý tiếng Việt + [Chạy lại từ bước lỗi]; [Sao chép log], [Mở thư mục log], [Khởi động lại máy] luôn hỏi xác nhận).
 
 - GUI chỉ là lớp mỏng gọi `Invoke-OfficeReset` (không có logic nghiệp vụ riêng): `Gui/OfficeDQM.GuiLogic.psm1` (logic thuần, có test) + `Gui/OfficeDQM-Gui.ps1` (WinForms).
-- KMS host/cổng được nhớ ở `%ProgramData%\OfficeDQM\config.json` (chỉ hai trường này; **không** nằm trong repo). Mặc định để trống.
+- KMS host/cổng điền sẵn từ `kms.config.json` cạnh `Launch.cmd` (nếu có, xem "Dành cho người dùng cuối"), nếu không thì từ giá trị đã nhớ ở `%ProgramData%\OfficeDQM\config.json` (chỉ hai trường này; **không** nằm trong repo). Mặc định để trống.
 - `Launch.cmd` truyền đường dẫn của chính nó sang tiến trình nâng quyền bằng biến môi trường `DQM_SELF` (không dán vào mã PowerShell), nên chạy được từ thư mục có `$`, dấu huyền, `'`, `(x86)`; thư mục có `%` hoặc `&` trong tên có thể bị cmd.exe từ chối — xem TC-16(i).
+- `Launch.cmd` gỡ chặn (`Unblock-File`, đệ quy, chỉ tệp) cả thư mục tool trước khi nạp bất kỳ script/module nào; lỗi gỡ chặn (ổ không NTFS, không ghi được) bị bỏ qua. Đường dẫn đi qua biến môi trường `DQM_DIR`.
 - `Launch.cmd` dùng Windows PowerShell 64-bit (`Sysnative` nếu cần), `-STA`, `-ExecutionPolicy Bypass` (chỉ trong tiến trình đó) vì bản này **chưa ký số**; đổi sang `AllSigned` khi có chứng chỉ (`Set-AuthenticodeSignature`). Không có `.exe`, không nén/làm rối mã, không `-EncodedCommand`/`-WindowStyle Hidden`.
 - GUI không có tuỳ chọn kênh cập nhật, phiên bản build, 32-bit, nhiều ngôn ngữ cùng lúc, nguồn cài local — dùng dòng lệnh (`Invoke-OfficeReset.ps1`) cho các trường hợp đó.
 

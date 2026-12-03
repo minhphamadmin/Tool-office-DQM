@@ -46,6 +46,40 @@ function Read-GuiConfig {
     $cfg
 }
 
+function Get-GuiPackageConfigPath {
+    # File cau hinh KMS do chu so huu dat canh Launch.cmd (thu muc goc cua tool); khong nam trong git.
+    param([Parameter(Mandatory)][string]$ToolRoot)
+    Join-Path $ToolRoot 'kms.config.json'
+}
+
+function Get-GuiKmsDefaults {
+    # Gia tri ban dau cua o KMS host/Cong: file trong goi thang, roi den cau hinh da nho, roi de trong.
+    # Host phai qua Test-KmsHostName (host sai thi bo ca file); cong sai thi 1688. Khong bao gio nem loi.
+    param(
+        [Parameter(Mandatory)][string]$ToolRoot,
+        [string]$UserConfigPath
+    )
+    $result = [pscustomobject]@{ KmsHost = ''; KmsPort = $script:DefaultKmsPort; Source = 'none' }
+    try {
+        $pkg = Read-GuiConfig -Path (Get-GuiPackageConfigPath -ToolRoot $ToolRoot)
+        if ($pkg.KmsHost -and (Test-KmsHostName -Name $pkg.KmsHost)) {
+            $result.KmsHost = $pkg.KmsHost
+            $result.KmsPort = $pkg.KmsPort
+            $result.Source = 'package'
+            return $result
+        }
+        if (-not $UserConfigPath) { $UserConfigPath = Get-GuiConfigPath }
+        $user = Read-GuiConfig -Path $UserConfigPath
+        $result.KmsPort = $user.KmsPort
+        if ($user.KmsHost -and (Test-KmsHostName -Name $user.KmsHost)) {
+            $result.KmsHost = $user.KmsHost
+            $result.Source = 'user'
+        }
+    }
+    catch { }
+    $result
+}
+
 function Save-GuiConfig {
     param(
         [Parameter(Mandatory)][string]$Path,
@@ -130,6 +164,85 @@ function ConvertTo-GuiResetParameters {
     if ($Settings.RemoveWindowsKey) { $p.RemoveWindowsKey = $true }
     if ($DryRun) { $p.DryRun = $true }
     $p
+}
+
+#endregion
+
+#region Bo cuc man 1 (TC-10, TC-11)
+
+function Get-GuiKmsHintText {
+    'Chỉ cần khi cài Visio/Project hoặc Office LTSC. Nếu chủ sở hữu đã đặt file kms.config.json cạnh Launch.cmd thì ô này được điền sẵn; nếu không, giá trị bạn nhập được nhớ ở thư mục ProgramData\OfficeDQM (không nằm trong mã nguồn).'
+}
+
+function Get-GuiWinWarnText {
+    'Cảnh báo: Windows sẽ mất kích hoạt cho đến khi nhập lại key hợp lệ. Mặc định tắt, chỉ bật khi thật sự cần.'
+}
+
+function New-GuiRect {
+    param([int]$X, [int]$Y, [int]$Width, [int]$Height)
+    [pscustomobject]@{ X = $X; Y = $Y; Width = $Width; Height = $Height }
+}
+
+function Get-GuiTextHeight {
+    # Chieu cao du cho van ban xuong dong: uoc tinh 8 px/ky tu, 20 px/dong (it nhat 1 dong).
+    param([string]$Text, [int]$Width)
+    $lines = 1
+    if ($Width -gt 0 -and $Text) { $lines = [Math]::Max(1, [int][Math]::Ceiling($Text.Length * 8.0 / $Width)) }
+    $lines * 20
+}
+
+function Get-GuiConfigLayout {
+    # Toa do (X, Y, Width, Height) cua MOI o man 1, tinh tu be rong vung chua; o Cong cung hang voi KMS host, chua le phai 16.
+    # AdvancedWarn tinh theo nhom "Nang cao" (toa do con), cac o con lai theo panel.
+    param(
+        [Parameter(Mandatory)][int]$ClientWidth,
+        [string]$HintText = (Get-GuiKmsHintText),
+        [string]$WarnText = (Get-GuiWinWarnText)
+    )
+    $margin = 16
+    $portWidth = 90
+    $portX = $ClientWidth - $margin - $portWidth
+    $hostWidth = $portX - $margin - $margin
+    $fullWidth = $ClientWidth - (2 * $margin)
+
+    $hintY = 62
+    $hintHeight = Get-GuiTextHeight -Text $HintText -Width $fullWidth
+    $suiteY = $hintY + $hintHeight + 8
+    $checkY = $suiteY + 24 + 46
+    $groupY = $checkY + 48
+    $warnWidth = $fullWidth - 28
+    $warnHeight = Get-GuiTextHeight -Text $WarnText -Width $warnWidth
+    $groupHeight = [Math]::Max(96, 52 + $warnHeight + 8)
+
+    [pscustomobject]@{
+        HostLabel     = New-GuiRect $margin 10 $hostWidth 22
+        HostBox       = New-GuiRect $margin 34 $hostWidth 24
+        PortLabel     = New-GuiRect $portX 10 $portWidth 22
+        PortBox       = New-GuiRect $portX 34 $portWidth 24
+        Hint          = New-GuiRect $margin $hintY $fullWidth $hintHeight
+        SuiteLabel    = New-GuiRect 16 $suiteY 200 22
+        SuiteBox      = New-GuiRect 16 ($suiteY + 24) 300 24
+        EditionLabel  = New-GuiRect 340 $suiteY 100 22
+        EditionBox    = New-GuiRect 340 ($suiteY + 24) 100 24
+        LangLabel     = New-GuiRect 464 $suiteY 100 22
+        LangBox       = New-GuiRect 464 ($suiteY + 24) 120 24
+        VisioCheck    = New-GuiRect 16 $checkY 300 24
+        ProjectCheck  = New-GuiRect 340 $checkY 300 24
+        AdvancedGroup = New-GuiRect $margin $groupY $fullWidth $groupHeight
+        AdvancedWarn  = New-GuiRect 14 52 $warnWidth $warnHeight
+    }
+}
+
+function Set-GuiRect {
+    # Dat Left/Top/Width/Height cua mot o tu o chu nhat (X, Y, Width, Height); khong dung Anchor.
+    param(
+        [Parameter(Mandatory)]$Control,
+        [Parameter(Mandatory)]$Rect
+    )
+    $Control.Left = [int]$Rect.X
+    $Control.Top = [int]$Rect.Y
+    $Control.Width = [int]$Rect.Width
+    $Control.Height = [int]$Rect.Height
 }
 
 #endregion
@@ -507,7 +620,8 @@ function Get-GuiEnvironmentProblems {
 
 #endregion
 
-Export-ModuleMember -Function Get-GuiConfigPath, Read-GuiConfig, Save-GuiConfig, New-GuiSettings, Test-GuiSettings, ConvertTo-GuiResetParameters, `
+Export-ModuleMember -Function Get-GuiConfigPath, Read-GuiConfig, Save-GuiConfig, Get-GuiPackageConfigPath, Get-GuiKmsDefaults, `
+    Get-GuiKmsHintText, Get-GuiWinWarnText, Get-GuiConfigLayout, Set-GuiRect, New-GuiSettings, Test-GuiSettings, ConvertTo-GuiResetParameters, `
     Get-GuiStepPlan, Get-GuiStepTitle, Get-GuiSummary, New-GuiProgressState, Update-GuiProgressState, Get-GuiProgressMode, Get-GuiLogColor, `
     Start-GuiResetJob, Test-GuiJobCompleted, Get-GuiJobMessages, Request-GuiJobCancel, Receive-GuiJobResult, Close-GuiJob, `
     Get-GuiResultModel, Get-GuiErrorHint, Get-GuiEnvironmentProblems

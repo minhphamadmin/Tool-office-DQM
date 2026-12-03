@@ -30,7 +30,8 @@ try {
 }
 catch { $script:IsAdmin = $false }
 
-$script:Settings = New-GuiSettings -Config (Read-GuiConfig)
+$script:KmsDefaults = Get-GuiKmsDefaults -ToolRoot (Split-Path -Path $PSScriptRoot -Parent)
+$script:Settings = New-GuiSettings -Config $script:KmsDefaults
 $script:Job = $null
 $script:Timer = $null
 $script:TickBusy = $false
@@ -65,7 +66,8 @@ function Invoke-Guarded {
 }
 
 function New-Label {
-    param([string]$Text, [int]$X, [int]$Y, [int]$W, [int]$H = 22)
+    # X/Y/W/H la toa do tam; o man 1 dung Set-GuiRect + Get-GuiConfigLayout de dat lai.
+    param([string]$Text, [int]$X = 0, [int]$Y = 0, [int]$W = 100, [int]$H = 22)
     $l = New-Object System.Windows.Forms.Label
     $l.Text = $Text
     $l.Location = New-Point $X $Y
@@ -119,68 +121,77 @@ $script:Panel1 = New-Object System.Windows.Forms.Panel
 $script:Panel1.Dock = 'Fill'
 $script:SuiteValues = @('M365', 'LTSC', 'None')
 
+# Vi tri/kich thuoc cac o man 1 do Update-ConfigLayout (Get-GuiConfigLayout + Set-GuiRect) dat, khong dung Anchor.
+$script:LblHost = New-Label 'KMS host (máy chủ KMS nội bộ):'
 $script:TxtHost = New-Object System.Windows.Forms.TextBox
-$script:TxtHost.Location = New-Point 16 34
-$script:TxtHost.Size = New-Size 420 24
-$script:TxtHost.Anchor = [System.Windows.Forms.AnchorStyles]'Top,Left,Right'
-$script:TxtHost.Text = [string]$script:Settings.KmsHost
+$script:TxtHost.Text = [string]$script:KmsDefaults.KmsHost
+$script:LblPort = New-Label 'Cổng:'
 $script:NumPort = New-Object System.Windows.Forms.NumericUpDown
-$script:NumPort.Location = New-Point 456 34
-$script:NumPort.Size = New-Size 90 24
-$script:NumPort.Anchor = [System.Windows.Forms.AnchorStyles]'Top,Right'
 $script:NumPort.Minimum = 1
 $script:NumPort.Maximum = 65535
-$script:NumPort.Value = [int]$script:Settings.KmsPort
+$script:NumPort.Value = [int]$script:KmsDefaults.KmsPort
+$script:LblSuite = New-Label 'Bộ Office:'
 $script:CmbSuite = New-Object System.Windows.Forms.ComboBox
 $script:CmbSuite.DropDownStyle = 'DropDownList'
-$script:CmbSuite.Location = New-Point 16 108
-$script:CmbSuite.Size = New-Size 300 24
 [void]$script:CmbSuite.Items.AddRange(@('Microsoft 365 Apps', 'Office LTSC (bản Volume)', 'Chỉ Visio / Project (bản Volume)'))
 $script:CmbSuite.SelectedIndex = 0
+$script:LblEdition = New-Label 'Phiên bản:'
 $script:CmbEdition = New-Object System.Windows.Forms.ComboBox
 $script:CmbEdition.DropDownStyle = 'DropDownList'
-$script:CmbEdition.Location = New-Point 340 108
-$script:CmbEdition.Size = New-Size 100 24
 [void]$script:CmbEdition.Items.AddRange(@('2021', '2024'))
 $script:CmbEdition.SelectedIndex = 0
+$script:LblLang = New-Label 'Ngôn ngữ:'
 $script:CmbLang = New-Object System.Windows.Forms.ComboBox
 $script:CmbLang.DropDownStyle = 'DropDown'
-$script:CmbLang.Location = New-Point 464 108
-$script:CmbLang.Size = New-Size 120 24
 [void]$script:CmbLang.Items.AddRange(@('en-us', 'vi-vn', 'ja-jp', 'ko-kr', 'zh-cn', 'fr-fr', 'de-de'))
 $script:CmbLang.Text = [string]$script:Settings.Language
 $script:ChkVisio = New-Object System.Windows.Forms.CheckBox
 $script:ChkVisio.Text = 'Visio (bản Volume, kích hoạt KMS)'
-$script:ChkVisio.Location = New-Point 16 154
-$script:ChkVisio.Size = New-Size 300 24
 $script:ChkProject = New-Object System.Windows.Forms.CheckBox
 $script:ChkProject.Text = 'Project (bản Volume, kích hoạt KMS)'
-$script:ChkProject.Location = New-Point 340 154
-$script:ChkProject.Size = New-Size 300 24
 $script:GrpAdvanced = New-Object System.Windows.Forms.GroupBox
 $script:GrpAdvanced.Text = 'Nâng cao'
-$script:GrpAdvanced.Location = New-Point 16 202
-$script:GrpAdvanced.Size = New-Size 560 96
-$script:GrpAdvanced.Anchor = [System.Windows.Forms.AnchorStyles]'Top,Left,Right'
 $script:ChkWinKey = New-Object System.Windows.Forms.CheckBox
 $script:ChkWinKey.Text = 'Gỡ cả key Windows (slmgr /upk)'
 $script:ChkWinKey.Location = New-Point 14 26
 $script:ChkWinKey.Size = New-Size 300 24
-$lblWinWarn = New-Label 'Cảnh báo: Windows sẽ mất kích hoạt cho đến khi nhập lại key hợp lệ. Mặc định tắt, chỉ bật khi thật sự cần.' 14 52 530 36
-$lblWinWarn.ForeColor = [System.Drawing.Color]::Firebrick
-$lblWinWarn.Anchor = [System.Windows.Forms.AnchorStyles]'Top,Left,Right'
+$script:LblWinWarn = New-Label (Get-GuiWinWarnText)
+$script:LblWinWarn.ForeColor = [System.Drawing.Color]::Firebrick
 [void]$script:GrpAdvanced.Controls.Add($script:ChkWinKey)
-[void]$script:GrpAdvanced.Controls.Add($lblWinWarn)
-$lblKmsHint = New-Label 'Chỉ cần khi cài Visio/Project hoặc Office LTSC. Được nhớ lại ở thư mục ProgramData\OfficeDQM (không nằm trong mã nguồn).' 16 62 700 22
-$lblKmsHint.ForeColor = [System.Drawing.Color]::DimGray
+[void]$script:GrpAdvanced.Controls.Add($script:LblWinWarn)
+$script:LblKmsHint = New-Label (Get-GuiKmsHintText)
+$script:LblKmsHint.ForeColor = [System.Drawing.Color]::DimGray
 $script:BtnNext1 = New-Button 'Tiếp tục >'
 $script:Bar1 = New-ButtonBar
 [void]$script:Bar1.Controls.Add($script:BtnNext1)
 foreach ($c in @(
         $script:Bar1,
-        (New-Label 'KMS host (máy chủ KMS nội bộ):' 16 10 300), $script:TxtHost, (New-Label 'Cổng:' 456 10 80), $script:NumPort, $lblKmsHint,
-        (New-Label 'Bộ Office:' 16 84 200), $script:CmbSuite, (New-Label 'Phiên bản:' 340 84 100), $script:CmbEdition, (New-Label 'Ngôn ngữ:' 464 84 100), $script:CmbLang,
+        $script:LblHost, $script:TxtHost, $script:LblPort, $script:NumPort, $script:LblKmsHint,
+        $script:LblSuite, $script:CmbSuite, $script:LblEdition, $script:CmbEdition, $script:LblLang, $script:CmbLang,
         $script:ChkVisio, $script:ChkProject, $script:GrpAdvanced)) { [void]$script:Panel1.Controls.Add($c) }
+
+function Update-ConfigLayout {
+    # Dat vi tri/kich thuoc moi o man 1 theo be rong that cua panel (goi khi mo va moi lan panel doi kich thuoc).
+    $width = $script:Panel1.ClientSize.Width
+    if ($width -lt 744) { $width = [Math]::Max(744, $script:Form.ClientSize.Width) }
+    $layout = Get-GuiConfigLayout -ClientWidth $width -HintText (Get-GuiKmsHintText) -WarnText (Get-GuiWinWarnText)
+    Set-GuiRect -Control $script:LblHost -Rect $layout.HostLabel
+    Set-GuiRect -Control $script:TxtHost -Rect $layout.HostBox
+    Set-GuiRect -Control $script:LblPort -Rect $layout.PortLabel
+    Set-GuiRect -Control $script:NumPort -Rect $layout.PortBox
+    Set-GuiRect -Control $script:LblKmsHint -Rect $layout.Hint
+    Set-GuiRect -Control $script:LblSuite -Rect $layout.SuiteLabel
+    Set-GuiRect -Control $script:CmbSuite -Rect $layout.SuiteBox
+    Set-GuiRect -Control $script:LblEdition -Rect $layout.EditionLabel
+    Set-GuiRect -Control $script:CmbEdition -Rect $layout.EditionBox
+    Set-GuiRect -Control $script:LblLang -Rect $layout.LangLabel
+    Set-GuiRect -Control $script:CmbLang -Rect $layout.LangBox
+    Set-GuiRect -Control $script:ChkVisio -Rect $layout.VisioCheck
+    Set-GuiRect -Control $script:ChkProject -Rect $layout.ProjectCheck
+    Set-GuiRect -Control $script:GrpAdvanced -Rect $layout.AdvancedGroup
+    Set-GuiRect -Control $script:LblWinWarn -Rect $layout.AdvancedWarn
+}
+$script:Panel1.Add_Resize({ Invoke-Guarded { Update-ConfigLayout } })
 
 # Man 2: Xac nhan
 $script:Panel2 = New-Object System.Windows.Forms.Panel
@@ -249,6 +260,7 @@ $script:LblHeader.Font = New-Object System.Drawing.Font('Segoe UI', 15, [System.
 $script:LblHeader.Padding = New-Object System.Windows.Forms.Padding(10, 10, 0, 0)
 
 foreach ($c in @($script:Panel1, $script:Panel2, $script:Panel3, $script:Panel4, $script:LblHeader)) { [void]$script:Form.Controls.Add($c) }
+Update-ConfigLayout
 
 #endregion
 

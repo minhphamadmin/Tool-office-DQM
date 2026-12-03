@@ -1,3 +1,4 @@
 Logs/
 *.log
 .codegraph/
+kms.config.json
