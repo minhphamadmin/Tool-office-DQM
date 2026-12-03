@@ -11,6 +11,20 @@ BeforeAll {
         param($Suite = 'M365', $Edition = '2021', $AddOn = @(), $KmsHost = '', $KmsPort = 1688, $Language = 'en-us', $RemoveWindowsKey = $false)
         [pscustomobject]@{ KmsHost = $KmsHost; KmsPort = $KmsPort; Suite = $Suite; Edition = $Edition; AddOn = @($AddOn); Language = $Language; RemoveWindowsKey = $RemoveWindowsKey }
     }
+    # Lay cac dong lenh co hieu luc cua Launch.cmd: bo dong rem / :: / dong trong.
+    function Get-EffectiveCmdLines {
+        param([string]$Text)
+        @($Text -split "`r?`n" | ForEach-Object { $_.Trim() } | Where-Object { $_ -ne '' -and $_ -notmatch '^(?i:rem(\s|$))' -and $_ -notmatch '^::' })
+    }
+    # Tim ten host noi bo (hau to noi bo) va IPv4 trong mot chuoi; tra ve danh sach khop.
+    function Find-InternalHostRefs {
+        param([string]$Text)
+        $found = New-Object System.Collections.Generic.List[string]
+        foreach ($m in [regex]::Matches($Text, '\b(?:\d{1,3}\.){3}\d{1,3}\b')) { $found.Add($m.Value) }
+        foreach ($m in [regex]::Matches($Text, '(?i)\b[a-z0-9_-]+(?:\.[a-z0-9_-]+)*\.(?:local|lan|corp|internal|intranet|home|private|priv|domain|localdomain)\b')) { $found.Add($m.Value.ToLowerInvariant()) }
+        foreach ($m in [regex]::Matches($Text, '(?i)\bkms[-_]?\d+\b')) { $found.Add($m.Value.ToLowerInvariant()) }
+        @($found)
+    }
     function Wait-Until {
         param([scriptblock]$Condition, [int]$TimeoutSec = 15)
         $sw = [Diagnostics.Stopwatch]::StartNew()
@@ -54,6 +68,14 @@ Describe 'TC-1 cau hinh luu/doc' {
     It 'duong dan mac dinh la <ProgramData>\OfficeDQM\config.json' {
         $base = Join-Path $TestDrive 'pd'
         Get-GuiConfigPath -BaseFolder $base | Should -Be (Join-Path (Join-Path $base 'OfficeDQM') 'config.json')
+    }
+    It 'khong truyen -BaseFolder: lay tu bien moi truong ProgramData' {
+        $old = $env:ProgramData
+        try {
+            $env:ProgramData = Join-Path $TestDrive 'pd-env'
+            Get-GuiConfigPath | Should -Be (Join-Path (Join-Path (Join-Path $TestDrive 'pd-env') 'OfficeDQM') 'config.json')
+        }
+        finally { $env:ProgramData = $old }
     }
     It 'chua co file: tra ve mac dinh KmsHost rong, KmsPort 1688' {
         $c = Read-GuiConfig -Path (Join-Path $TestDrive 'khong-co.json')
@@ -333,6 +355,28 @@ Describe 'TC-9 chay nen khong treo UI' {
         $r.Result.LogFile | Should -Be 'C:\fake\OfficeDQM_test.log'
         $r.ErrorMessage | Should -BeNullOrEmpty
     }
+    It 'Close-GuiJob giai phong runspace sau thanh cong, loi chuan bi va huy; goi lan hai khong loi' -ForEach @(
+        @{ Name = 'thanh cong'; Params = @{ Steps = @('RemoveKeys') }; Cancel = $false }
+        @{ Name = 'loi chuan bi'; Params = @{ FailPrepare = $true }; Cancel = $false }
+        @{ Name = 'huy'; Params = @{ Steps = @('RemoveKeys', 'Cleanup'); StepMs = 500 }; Cancel = $true }) {
+        $job = Start-GuiResetJob -CoreModulePath $script:FakeCore -Parameters $Params
+        if ($Cancel) { Request-GuiJobCancel -Job $job }
+        (Wait-Until { Test-GuiJobCompleted -Job $job }) | Should -BeTrue
+        $null = Receive-GuiJobResult -Job $job
+        $job.Runspace.RunspaceStateInfo.State | Should -Not -Be 'Closed'
+        Close-GuiJob -Job $job
+        $job.Runspace.RunspaceStateInfo.State | Should -Be 'Closed'
+        { Close-GuiJob -Job $job } | Should -Not -Throw
+    }
+    It 'Close-GuiJob khi job con chay: nem loi "chua xong", khong dong runspace' {
+        $job = Start-GuiResetJob -CoreModulePath $script:FakeCore -Parameters @{ Steps = @('RemoveKeys', 'Cleanup'); StepMs = 500 }
+        { Close-GuiJob -Job $job } | Should -Throw -ExpectedMessage '*chưa xong*'
+        $job.Runspace.RunspaceStateInfo.State | Should -Not -Be 'Closed'
+        Request-GuiJobCancel -Job $job
+        (Wait-Until { Test-GuiJobCompleted -Job $job }) | Should -BeTrue
+        $null = Receive-GuiJobResult -Job $job
+        Close-GuiJob -Job $job
+    }
     It 'loi nem ra (loi chuan bi): Receive tra ErrorMessage, khong treo' {
         $job = Start-GuiResetJob -CoreModulePath $script:FakeCore -Parameters @{ FailPrepare = $true }
         (Wait-Until { Test-GuiJobCompleted -Job $job }) | Should -BeTrue
@@ -489,12 +533,26 @@ Describe 'TC-14 tep GUI hop le, khong ne AV' {
         $bytes = [IO.File]::ReadAllBytes($script:launch)
         @($bytes | Where-Object { $_ -gt 127 }).Count | Should -Be 0
     }
-    It 'Launch.cmd: UAC bang RunAs, PowerShell 64-bit (Sysnative), -STA, goi Gui\OfficeDQM-Gui.ps1' {
-        $t = Get-Content -LiteralPath $script:launch -Raw
-        $t | Should -Match 'RunAs'
-        $t | Should -Match 'Sysnative'
-        $t | Should -Match '-STA'
-        $t | Should -Match 'Gui\\OfficeDQM-Gui\.ps1'
+    It 'bo loc dong co hieu luc khong bi lua boi dong chu thich (fixture)' {
+        $fx = @('@echo off', 'rem Start-Process -Verb RunAs', ':: Sysnative -STA', '  REM -ExecutionPolicy Bypass', 'echo hi') -join "`r`n"
+        $eff = Get-EffectiveCmdLines -Text $fx
+        ($eff -join '|') | Should -Be '@echo off|echo hi'
+    }
+    It 'Launch.cmd: cac dong LENH co hieu luc (khong tinh rem/::) co UAC RunAs, chon Sysnative, goi dung PowerShell -STA -ExecutionPolicy Bypass -File' {
+        $eff = Get-EffectiveCmdLines -Text (Get-Content -LiteralPath $script:launch -Raw)
+        # (1) kiem tra quyen quan tri roi tu nang quyen bang Start-Process -Verb RunAs
+        @($eff | Where-Object { $_ -match '(?i)^net\s+session\b' }).Count | Should -BeGreaterThan 0
+        @($eff | Where-Object { $_ -match '(?i)Start-Process\b.*-Verb\s+RunAs' -and $_ -match '%~f0' }).Count | Should -BeGreaterThan 0
+        # (2) chon PowerShell 64-bit qua Sysnative khi ton tai, mac dinh System32
+        @($eff | Where-Object { $_ -match '(?i)^if\s+exist\s+"%SystemRoot%\\Sysnative\\WindowsPowerShell\\v1\.0\\powershell\.exe"\s+set\s+"?PS=' }).Count | Should -BeGreaterThan 0
+        @($eff | Where-Object { $_ -match '(?i)^set\s+"?PS=%SystemRoot%\\System32\\WindowsPowerShell\\v1\.0\\powershell\.exe' }).Count | Should -BeGreaterThan 0
+        # (3) lenh chay GUI: dung bien PS, cung mot dong co du -NoProfile -STA -ExecutionPolicy Bypass -File "%~dp0Gui\OfficeDQM-Gui.ps1"
+        $run = @($eff | Where-Object { $_ -match '(?i)^"%PS%"' })
+        $run.Count | Should -Be 1
+        $run[0] | Should -Match '(?i)\s-NoProfile\b'
+        $run[0] | Should -Match '(?i)\s-STA\b'
+        $run[0] | Should -Match '(?i)-ExecutionPolicy\s+Bypass\b'
+        $run[0] | Should -Match '(?i)-File\s+"%~dp0Gui\\OfficeDQM-Gui\.ps1"'
     }
     It 'Launch.cmd: khong an cua so, khong lenh ma hoa' {
         Test-Path -LiteralPath $script:launch | Should -BeTrue
@@ -506,12 +564,23 @@ Describe 'TC-14 tep GUI hop le, khong ne AV' {
 }
 
 Describe 'TC-15 khong ro ri noi bo' {
-    It 'khong co IPv4 trong Gui/, Launch.cmd, spec' {
-        $files = @(Get-ChildItem -LiteralPath $script:GuiDir -File -Recurse) + @(Get-Item (Join-Path $script:Root 'Launch.cmd')) + @(Get-Item (Join-Path $script:Root 'docs/specs/HOM-389.md'))
+    It 'bo do tim ro ri bat IPv4, hostname hau to noi bo, kmsNN; cho phep vi du gia kms.congty.local trong spec (fixture)' {
+        (Find-InternalHostRefs -Text 'dung 10.1.2.3 nhe') | Should -Contain '10.1.2.3'
+        (Find-InternalHostRefs -Text 'KMS la kms.hcm.acme.local:1688') | Should -Contain 'kms.hcm.acme.local'
+        (Find-InternalHostRefs -Text 'srv.lan') | Should -Contain 'srv.lan'
+        (Find-InternalHostRefs -Text 'host kms01 va KMS-02') | Should -Contain 'kms01'
+        @(Find-InternalHostRefs -Text 'aka.ms go.microsoft.com $KmsHost System.Windows.Forms').Count | Should -Be 0
+    }
+    It 'Gui/ va Launch.cmd khong co IPv4, hostname noi bo hay ten kmsNN nao (ke ca vi du gia)' {
+        $files = @(Get-ChildItem -LiteralPath $script:GuiDir -File -Recurse) + @(Get-Item (Join-Path $script:Root 'Launch.cmd'))
         $files.Count | Should -BeGreaterThan 2
         foreach ($f in $files) {
-            (Get-Content -LiteralPath $f.FullName -Raw) | Should -Not -Match '\b(?:\d{1,3}\.){3}\d{1,3}\b'
+            @(Find-InternalHostRefs -Text (Get-Content -LiteralPath $f.FullName -Raw)) | Should -BeNullOrEmpty -Because $f.Name
         }
+    }
+    It 'spec chi duoc dung dung mot vi du gia: kms.congty.local; con lai khong co IPv4/hostname noi bo' {
+        $refs = @(Find-InternalHostRefs -Text (Get-Content -LiteralPath (Join-Path $script:Root 'docs/specs/HOM-389.md') -Raw) | Where-Object { $_ -ne 'kms.congty.local' })
+        $refs | Should -BeNullOrEmpty
     }
     It 'GUI khong co tham so SetupExe/SaraPath' {
         @(Get-ChildItem -LiteralPath $script:GuiDir -File -Recurse -ErrorAction SilentlyContinue).Count | Should -BeGreaterThan 1
