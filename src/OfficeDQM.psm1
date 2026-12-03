@@ -127,11 +127,14 @@ function Get-DnValues {
             $value = $val.ToString()
         }
         else {
+            $keep = 0
             while ($i -lt $n -and $Subject[$i] -notin ',', ';', '+') {
-                if ($Subject[$i] -eq '\' -and ($i + 1) -lt $n) { $i++ }
+                if ($Subject[$i] -eq '\' -and ($i + 1) -lt $n) { $i++; [void]$val.Append($Subject[$i]); $i++; $keep = $val.Length; continue }
                 [void]$val.Append($Subject[$i]); $i++
             }
-            $value = $val.ToString().Trim()
+            # chi cat khoang trang cu phap o cuoi; khoang trang da thoat (\ ) la ky tu that, phai giu
+            $raw = $val.ToString()
+            $value = $raw.Substring(0, $keep) + $raw.Substring($keep).TrimEnd()
         }
         $i++
         $pairs.Add([pscustomobject]@{ Key = $key.ToString().Trim(); Value = $value })

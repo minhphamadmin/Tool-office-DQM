@@ -565,9 +565,15 @@ Describe 'Test-MicrosoftPublisher / Get-DnValue' {
         'O=Evil Ltd, O=Microsoft Corporation',
         'CN=Evil, O="Microsoft Corporation',
         'O=Microsoft Corporation, garbage',
+        'O=\ Microsoft Corporation',
+        'O=Microsoft Corporation\ ',
         ''
     ) {
         Test-MicrosoftPublisher -Subject $_ | Should -BeFalse
+    }
+    It 'Get-DnValue giu khoang trang da thoat, chi cat khoang trang cu phap' {
+        Get-DnValue -Subject 'O=\ X\ , C=US' -Key 'O' | Should -Be ' X '
+        Get-DnValue -Subject 'O=  X  , C=US' -Key 'O' | Should -Be 'X'
     }
     It 'Get-DnValue doc dung gia tri co dau phay trong ngoac kep' {
         Get-DnValue -Subject 'CN=x, O="A, B Corp", C=US' -Key 'O' | Should -Be 'A, B Corp'
