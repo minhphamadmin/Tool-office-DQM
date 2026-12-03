@@ -1,6 +1,7 @@
 ﻿# Test khoa cho HOM-412 (bam dup la chay, KMS dien san, bo cuc man 1/4). Ten test = TC-n trong docs/specs/HOM-412.md.
 BeforeAll {
     $script:Root = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
+    $script:TestsDir = Join-Path $script:Root 'tests'
     $script:GuiDir = Join-Path $script:Root 'Gui'
     $script:LogicPath = Join-Path $script:GuiDir 'OfficeDQM.GuiLogic.psm1'
     $script:GuiPath = Join-Path $script:GuiDir 'OfficeDQM-Gui.ps1'
@@ -473,13 +474,15 @@ Describe 'TC-9 repo: kms.config.json nam trong .gitignore, chi co file mau, khon
         (Find-PrivateIpRefs -Text '172.16.0.1 va 172.31.9.9') | Should -Be @('172.16.0.1', '172.31.9.9')
         (Find-PrivateIpRefs -Text '172.15.0.1 172.32.0.1 192.0.2.10 8.8.8.8 127.0.0.1 16.0.4266.1001 10.0.19045.1234') | Should -BeNullOrEmpty
     }
-    It 'khong file nao trong repo (tru .git) chua IPv4 thuoc day rieng, ngoai vai IP gia fixture' {
+    It 'khong file nao trong repo (tru .git) chua IPv4 thuoc day rieng; chi tep tests/*.Tests.ps1 duoc dung vai IP gia fixture' {
         $files = @(Get-ChildItem -LiteralPath $script:Root -File -Recurse -Force | Where-Object { $_.FullName -notmatch '[\\/]\.git[\\/]' })
         $files.Count | Should -BeGreaterThan 5
         $bad = @()
         foreach ($f in $files) {
             if ($f.Extension -in '.dll', '.exe', '.png', '.jpg', '.zip') { continue }
-            $refs = @(Find-PrivateIpRefs -Text (Get-Content -LiteralPath $f.FullName -Raw -ErrorAction SilentlyContinue) | Where-Object { $_ -notin $script:FakePrivateIps })
+            $refs = @(Find-PrivateIpRefs -Text (Get-Content -LiteralPath $f.FullName -Raw -ErrorAction SilentlyContinue))
+            # IP gia fixture chi duoc mien ngay trong cac tep test (tests/*.Tests.ps1); moi tep khac khong duoc co bat ky IPv4 rieng nao, ke ca IP gia.
+            if ($f.DirectoryName -eq $script:TestsDir -and $f.Name -like '*.Tests.ps1') { $refs = @($refs | Where-Object { $_ -notin $script:FakePrivateIps }) }
             if ($refs.Count -gt 0) { $bad += $f.FullName }
         }
         $bad | Should -BeNullOrEmpty -Because 'file chua IPv4 rieng khong thuoc fixture gia (khong in gia tri IP)'
