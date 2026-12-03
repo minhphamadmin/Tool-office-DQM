@@ -357,7 +357,11 @@ Describe 'Invoke-OfficeReset dieu phoi (mock cac buoc)' {
             $script:testCalls = $calls
             Mock Test-IsAdministrator { $true }
             Mock Assert-DqmKmsReachable { $script:testCalls.Add('Preflight-KMS') }
-            Mock Assert-DqmInternet { $script:testCalls.Add('Preflight-Internet') }
+            Mock Assert-DqmInternet {
+                $script:testCalls.Add('Preflight-Internet'); $script:lastInternet = @{ Odt = [bool]$NeedOdtDownload; Sara = [bool]$NeedSaraDownload }
+            }
+            Mock Get-SaraCmd { $script:testCalls.Add('Prep-SaRA'); 'GetHelpCmd.exe' }
+            Mock Get-OdtSetup { $script:testCalls.Add('Prep-ODT'); 'setup.exe' }
             Mock Invoke-DqmRemoveKeys { $script:testCalls.Add('RemoveKeys') }
             Mock Invoke-DqmOfficeCleanup { $script:testCalls.Add('Cleanup') }
             Mock Invoke-DqmOfficeInstall { $script:testCalls.Add('Install') }
@@ -367,11 +371,11 @@ Describe 'Invoke-OfficeReset dieu phoi (mock cac buoc)' {
     It 'chay dung thu tu 4 buoc, preflight KMS + Internet truoc buoc pha huy dau tien' {
         $r = Invoke-OfficeReset -AddOn Visio -KmsHost kms01 -LogFolder $TestDrive
         $r.Success | Should -BeTrue
-        ($script:calls -join ',') | Should -Be 'Preflight-KMS,Preflight-Internet,RemoveKeys,Cleanup,Install,Activate'
+        ($script:calls -join ',') | Should -Be 'Preflight-KMS,Preflight-Internet,Prep-SaRA,Prep-ODT,RemoveKeys,Cleanup,Install,Activate'
     }
     It 'thu tu co dinh ke ca khi nguoi dung nhap -Steps lon xon' {
         $null = Invoke-OfficeReset -Steps Activate, Install, RemoveKeys -AddOn Visio -KmsHost kms01 -LogFolder $TestDrive
-        ($script:calls -join ',') | Should -Be 'Preflight-KMS,Preflight-Internet,RemoveKeys,Install,Activate'
+        ($script:calls -join ',') | Should -Be 'Preflight-KMS,Preflight-Internet,Prep-ODT,RemoveKeys,Install,Activate'
     }
     It 'KMS khong toi duoc: dung truoc khi go key/Office/cai (khong buoc nao chay)' {
         InModuleScope OfficeDQM { Mock Assert-DqmKmsReachable { throw 'KMS chet' } }
@@ -383,16 +387,34 @@ Describe 'Invoke-OfficeReset dieu phoi (mock cac buoc)' {
         { Invoke-OfficeReset -AddOn Visio -KmsHost kms01 -LogFolder $TestDrive } | Should -Throw '*Microsoft*'
         ($script:calls -join ',') | Should -Not -Match 'RemoveKeys|Cleanup|Install|Activate'
     }
+    It 'tai/kiem tra SaRA + ODT (chuan bi) loi: dung truoc khi go key/Office, khong buoc pha huy nao chay' {
+        InModuleScope OfficeDQM { Mock Get-SaraCmd { throw 'SaRA khong co chu ky hop le' } }
+        { Invoke-OfficeReset -AddOn Visio -KmsHost kms01 -LogFolder $TestDrive } | Should -Throw '*SaRA*'
+        ($script:calls -join ',') | Should -Not -Match 'RemoveKeys|Cleanup|Install|Activate'
+        $script:calls | Should -Not -Contain 'RemoveKeys'
+    }
+    It 'ODT chuan bi loi: cung dung truoc buoc pha huy' {
+        InModuleScope OfficeDQM { Mock Get-OdtSetup { throw 'ODT khong co chu ky hop le' } }
+        { Invoke-OfficeReset -AddOn Visio -KmsHost kms01 -LogFolder $TestDrive } | Should -Throw '*ODT*'
+        $script:calls | Should -Not -Contain 'RemoveKeys'
+    }
+    It 'preflight Internet bao dung host can tai: SaRA + ODT; co -SetupExe/-SaraPath thi khong doi tai' {
+        $null = Invoke-OfficeReset -LogFolder $TestDrive
+        InModuleScope OfficeDQM { $script:lastInternet.Odt | Should -BeTrue; $script:lastInternet.Sara | Should -BeTrue }
+        $f = Join-Path $TestDrive 'x.exe'; Set-Content -LiteralPath $f -Value 'x'
+        $null = Invoke-OfficeReset -SetupExe $f -SaraPath $f -LogFolder $TestDrive
+        InModuleScope OfficeDQM { $script:lastInternet.Odt | Should -BeFalse; $script:lastInternet.Sara | Should -BeFalse }
+    }
     It 'dung o buoc loi dau tien: Cleanup loi thi Install/Activate khong chay, Success = false' {
         InModuleScope OfficeDQM { Mock Invoke-DqmOfficeCleanup { throw 'SaRA loi' } }
         $r = Invoke-OfficeReset -AddOn Visio -KmsHost kms01 -LogFolder $TestDrive
         $r.Success | Should -BeFalse
-        ($script:calls -join ',') | Should -Be 'Preflight-KMS,Preflight-Internet,RemoveKeys'
+        ($script:calls -join ',') | Should -Be 'Preflight-KMS,Preflight-Internet,Prep-SaRA,Prep-ODT,RemoveKeys'
         (@($r.Steps) | Where-Object { -not $_.Success }).Step | Should -Be 'Cleanup'
     }
     It 'M365 thuan: khong preflight KMS, khong chay Activate' {
         $null = Invoke-OfficeReset -LogFolder $TestDrive
-        ($script:calls -join ',') | Should -Be 'Preflight-Internet,RemoveKeys,Cleanup,Install'
+        ($script:calls -join ',') | Should -Be 'Preflight-Internet,Prep-SaRA,Prep-ODT,RemoveKeys,Cleanup,Install'
     }
 }
 
@@ -452,6 +474,218 @@ Describe 'Invoke-DqmOfficeActivate (mock ospp)' {
                 [pscustomobject]@{ ExitCode = $(if ($to) { -1 } else { 0 }); Output = @(); TimedOut = $to; DryRun = $false }
             }
             { Invoke-DqmOfficeActivate -KmsHost kms01 -KmsPort 1688 } | Should -Throw '*qua thoi gian*'
+        }
+    }
+}
+
+Describe 'Invoke-DqmOfficeActivate - nhieu san pham Volume' {
+    BeforeEach {
+        InModuleScope OfficeDQM {
+            $script:DryRun = $false
+            Mock Write-DqmLog { }
+            Mock Get-DqmCscript { 'cscript' }
+            Mock Get-OsppPath { 'C:\x\ospp.vbs' }
+            Mock Assert-DqmKmsReachable { }
+        }
+    }
+    It 'Visio Success nhung Project khong co ket qua (Unknown) -> loi, du /dstatus deu LICENSED tu truoc' {
+        InModuleScope OfficeDQM {
+            Mock Invoke-NativeCommand {
+                $a = $ArgumentList -join ' '
+                $out = switch -Regex ($a) {
+                    '/act$' { @('LICENSE NAME: Office 21, Office21VisioPro2021R_KMS_Client edition', 'LICENSE DESCRIPTION: Office 21, RETAIL(KMS_Client) channel', '<Product activation successful>',
+                                'LICENSE NAME: Office 21, Office21ProjectPro2021R_KMS_Client edition', 'LICENSE DESCRIPTION: Office 21, RETAIL(KMS_Client) channel') }
+                    '/dstatus$' { @('LICENSE NAME: Office 21, Office21VisioPro2021R_KMS_Client edition', 'LICENSE DESCRIPTION: Office 21, RETAIL(KMS_Client) channel', 'LICENSE STATUS:  ---LICENSED---',
+                                    'LICENSE NAME: Office 21, Office21ProjectPro2021R_KMS_Client edition', 'LICENSE DESCRIPTION: Office 21, RETAIL(KMS_Client) channel', 'LICENSE STATUS:  ---LICENSED---') }
+                    default { @() }
+                }
+                [pscustomobject]@{ ExitCode = 0; Output = $out; TimedOut = $false; DryRun = $false }
+            }
+            { Invoke-DqmOfficeActivate -KmsHost kms01 -KmsPort 1688 } | Should -Throw '*khong kich hoat thanh cong het*'
+        }
+    }
+    It 'Visio Success + Project Failed -> loi' {
+        InModuleScope OfficeDQM {
+            Mock Invoke-NativeCommand {
+                $out = if (($ArgumentList -join ' ') -match '/act$') {
+                    @('LICENSE NAME: Office 21, Office21VisioPro2021R_KMS_Client edition', 'LICENSE DESCRIPTION: Office 21, RETAIL(KMS_Client) channel', '<Product activation successful>',
+                      'LICENSE NAME: Office 21, Office21ProjectPro2021R_KMS_Client edition', 'LICENSE DESCRIPTION: Office 21, RETAIL(KMS_Client) channel', '<Product activation failed>', 'ERROR CODE: 0xC004F074')
+                } else { @() }
+                [pscustomobject]@{ ExitCode = 0; Output = $out; TimedOut = $false; DryRun = $false }
+            }
+            { Invoke-DqmOfficeActivate -KmsHost kms01 -KmsPort 1688 } | Should -Throw '*khong kich hoat thanh cong het*'
+        }
+    }
+    It 'ca hai Success va LICENSED -> khong loi' {
+        InModuleScope OfficeDQM {
+            Mock Invoke-NativeCommand {
+                $a = $ArgumentList -join ' '
+                $blocks = @('LICENSE NAME: Office 21, Office21VisioPro2021R_KMS_Client edition', 'LICENSE DESCRIPTION: Office 21, RETAIL(KMS_Client) channel')
+                $blocks2 = @('LICENSE NAME: Office 21, Office21ProjectPro2021R_KMS_Client edition', 'LICENSE DESCRIPTION: Office 21, RETAIL(KMS_Client) channel')
+                $out = switch -Regex ($a) {
+                    '/act$' { $blocks + '<Product activation successful>' + $blocks2 + '<Product activation successful>' }
+                    '/dstatus$' { $blocks + 'LICENSE STATUS:  ---LICENSED---' + $blocks2 + 'LICENSE STATUS:  ---LICENSED---' }
+                    default { @() }
+                }
+                [pscustomobject]@{ ExitCode = 0; Output = $out; TimedOut = $false; DryRun = $false }
+            }
+            { Invoke-DqmOfficeActivate -KmsHost kms01 -KmsPort 1688 } | Should -Not -Throw
+        }
+    }
+}
+
+Describe 'Test-MicrosoftPublisher / Get-DnValue' {
+    It 'chap nhan dung O=Microsoft Corporation (ke ca O co ngoac kep, thu tu khac)' -ForEach @(
+        'CN=Microsoft Corporation, O=Microsoft Corporation, L=Redmond, S=Washington, C=US',
+        'O="Microsoft Corporation", CN=Microsoft Corporation',
+        'CN=Microsoft Windows, O=Microsoft Corporation'
+    ) {
+        Test-MicrosoftPublisher -Subject $_ | Should -BeTrue
+    }
+    It 'tu choi publisher chi chua chuoi Microsoft Corporation / gia mao' -ForEach @(
+        'CN=Evil, O=Not Microsoft Corporation',
+        'CN=Evil, O=Microsoft Corporation Ltd',
+        'CN=Evil, O=Evil Ltd, OU=O=Microsoft Corporation',
+        'CN=O=Microsoft Corporation, O=Evil Ltd',
+        'CN=Microsoft Corporation',
+        'O=microsoft corporation',
+        ''
+    ) {
+        Test-MicrosoftPublisher -Subject $_ | Should -BeFalse
+    }
+    It 'Get-DnValue doc dung gia tri co dau phay trong ngoac kep' {
+        Get-DnValue -Subject 'CN=x, O="A, B Corp", C=US' -Key 'O' | Should -Be 'A, B Corp'
+    }
+}
+
+Describe 'Assert-MicrosoftSigned - publisher gia mao' {
+    AfterEach { InModuleScope OfficeDQM { Remove-Item Function:\Get-AuthenticodeSignature -ErrorAction SilentlyContinue } }
+    It 'tu choi O=Not Microsoft Corporation du chu ky Valid' {
+        $f = Join-Path $TestDrive 'y.exe'; Set-Content -LiteralPath $f -Value 'x'
+        InModuleScope OfficeDQM -Parameters @{ f = $f } {
+            param($f)
+            function Get-AuthenticodeSignature { param($LiteralPath) [pscustomobject]@{ Status = 'Valid'; SignerCertificate = [pscustomobject]@{ Subject = 'CN=Evil, O=Not Microsoft Corporation' } } }
+            { Assert-MicrosoftSigned -Path $f } | Should -Throw '*Microsoft Corporation ky*'
+        }
+    }
+}
+
+Describe 'Get-SaraCmd' {
+    BeforeEach {
+        $script:exe = Join-Path $TestDrive 'GetHelpCmd.exe'
+        Set-Content -LiteralPath $script:exe -Value 'x'
+        InModuleScope OfficeDQM { $script:DryRun = $false; Mock Write-DqmLog { } }
+    }
+    It 'kiem tra chu ky Microsoft tren file SaRA (loi chu ky thi nem loi, khong tra duong dan)' {
+        InModuleScope OfficeDQM -Parameters @{ exe = $script:exe } {
+            param($exe)
+            Mock Assert-MicrosoftSigned { throw 'chu ky khong hop le' }
+            { Get-SaraCmd -SaraPath $exe -WorkFolder $env:TEMP } | Should -Throw '*chu ky*'
+            Should -Invoke Assert-MicrosoftSigned -Times 1 -Exactly
+        }
+    }
+    It 'file cu hon 90 ngay chi canh bao, KHONG chan (mtime khong phai ngay build)' {
+        (Get-Item -LiteralPath $script:exe).LastWriteTime = (Get-Date).AddDays(-206)
+        InModuleScope OfficeDQM -Parameters @{ exe = $script:exe } {
+            param($exe)
+            Mock Assert-MicrosoftSigned { }
+            Get-SaraCmd -SaraPath $exe -WorkFolder $env:TEMP | Should -Be $exe
+            Should -Invoke Write-DqmLog -ParameterFilter { $Level -eq 'WARN' } -Times 1 -Exactly
+        }
+    }
+    It 'file moi khong canh bao' {
+        InModuleScope OfficeDQM -Parameters @{ exe = $script:exe } {
+            param($exe)
+            Mock Assert-MicrosoftSigned { }
+            Get-SaraCmd -SaraPath $exe -WorkFolder $env:TEMP | Should -Be $exe
+            Should -Invoke Write-DqmLog -ParameterFilter { $Level -eq 'WARN' } -Times 0 -Exactly
+        }
+    }
+}
+
+Describe 'Get-OdtSetup (tai tu Download Center)' {
+    It 'kiem tra chu ky ca goi tai ve lan setup.exe sau giai nen; chu ky goi sai thi dung truoc khi giai nen' {
+        InModuleScope OfficeDQM -Parameters @{ w = $TestDrive } {
+            param($w)
+            $script:DryRun = $false
+            Mock Write-DqmLog { }
+            Mock Invoke-WebRequest {
+                if ($OutFile) { Set-Content -LiteralPath $OutFile -Value 'x'; return }
+                [pscustomobject]@{ Content = '<a href="https://download.microsoft.com/download/x/officedeploymenttool_1-2.exe">dl</a>' }
+            }
+            $script:signed = [System.Collections.Generic.List[string]]::new()
+            Mock Assert-MicrosoftSigned { $script:signed.Add((Split-Path -Leaf $Path)) }
+            Mock Invoke-NativeCommand {
+                $dir = ($ArgumentList | Where-Object { $_ -like '/extract:*' }) -replace '^/extract:', ''
+                New-Item -ItemType Directory -Path $dir -Force | Out-Null
+                Set-Content -LiteralPath (Join-Path $dir 'setup.exe') -Value 'x'
+                [pscustomobject]@{ ExitCode = 0; Output = @(); TimedOut = $false; DryRun = $false }
+            }
+            $exe = Get-OdtSetup -WorkFolder $w
+            Split-Path -Leaf $exe | Should -Be 'setup.exe'
+            $script:signed | Should -Be @('officedeploymenttool.exe', 'setup.exe')
+
+            Mock Assert-MicrosoftSigned { throw 'goi ODT khong ky' } -ParameterFilter { $Path -like '*officedeploymenttool.exe' }
+            Remove-Item -LiteralPath (Join-Path $w 'ODT') -Recurse -Force
+            { Get-OdtSetup -WorkFolder $w } | Should -Throw '*goi ODT khong ky*'
+            Should -Invoke Invoke-NativeCommand -Times 1 -Exactly
+        }
+    }
+}
+
+Describe 'Assert-DqmInternet' {
+    BeforeEach { InModuleScope OfficeDQM { $script:DryRun = $false; Mock Write-DqmLog { } } }
+    It 'host khong toi duoc thi nem loi tieng Viet neu ten host' {
+        InModuleScope OfficeDQM {
+            Mock Test-TcpConnection { $false }
+            { Assert-DqmInternet } | Should -Throw '*officecdn.microsoft.com*'
+        }
+    }
+    It 'kiem tra du cac host se tai tu do: CDN, trang ODT, download.microsoft.com, aka.ms' {
+        InModuleScope OfficeDQM {
+            $script:seen = [System.Collections.Generic.List[string]]::new()
+            Mock Test-TcpConnection { $script:seen.Add($HostName); $true }
+            Assert-DqmInternet -NeedOdtDownload -NeedSaraDownload
+            $script:seen | Should -Contain 'officecdn.microsoft.com'
+            $script:seen | Should -Contain 'www.microsoft.com'
+            $script:seen | Should -Contain 'download.microsoft.com'
+            $script:seen | Should -Contain 'aka.ms'
+        }
+    }
+    It 'host trang ODT bi chan thi nem loi' {
+        InModuleScope OfficeDQM {
+            Mock Test-TcpConnection { $HostName -ne 'www.microsoft.com' }
+            { Assert-DqmInternet -NeedOdtDownload } | Should -Throw '*www.microsoft.com*'
+        }
+    }
+}
+
+Describe 'Invoke-DqmOfficeInstall - goi truc tiep kiem tra lai Internet' {
+    It 'khong co ResolvedSetup: kiem tra Internet roi moi lay ODT; Internet loi thi khong tai/chay gi' {
+        InModuleScope OfficeDQM -Parameters @{ w = $TestDrive } {
+            param($w)
+            $script:DryRun = $false
+            Mock Write-DqmLog { }
+            Mock Assert-DqmInternet { throw 'Khong ket noi duoc toi Microsoft' }
+            Mock Get-OdtSetup { 'setup.exe' }
+            Mock Invoke-NativeCommand { [pscustomobject]@{ ExitCode = 0; Output = @(); TimedOut = $false; DryRun = $false } }
+            { Invoke-DqmOfficeInstall -WorkFolder $w } | Should -Throw '*Microsoft*'
+            Should -Invoke Get-OdtSetup -Times 0 -Exactly
+            Should -Invoke Invoke-NativeCommand -Times 0 -Exactly
+        }
+    }
+    It 'co ResolvedSetup: dung luon, khong tai/kiem tra Internet lan nua' {
+        InModuleScope OfficeDQM -Parameters @{ w = $TestDrive } {
+            param($w)
+            $script:DryRun = $false
+            Mock Write-DqmLog { }
+            Mock Assert-DqmInternet { }
+            Mock Get-OdtSetup { 'x' }
+            Mock Invoke-NativeCommand { [pscustomobject]@{ ExitCode = 0; Output = @(); TimedOut = $false; DryRun = $false } }
+            Invoke-DqmOfficeInstall -WorkFolder $w -ResolvedSetup 'C:\odt\setup.exe'
+            Should -Invoke Get-OdtSetup -Times 0 -Exactly
+            Should -Invoke Assert-DqmInternet -Times 0 -Exactly
+            Should -Invoke Invoke-NativeCommand -Times 1 -Exactly -ParameterFilter { $FilePath -eq 'C:\odt\setup.exe' }
         }
     }
 }

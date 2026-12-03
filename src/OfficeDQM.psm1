@@ -12,6 +12,8 @@ $script:SaraMaxAgeDays  = 90
 $script:OdtDownloadPage = 'https://www.microsoft.com/en-us/download/details.aspx?id=49117'
 $script:OfficeCdnHost   = 'officecdn.microsoft.com'
 $script:OdtHost         = 'download.microsoft.com'
+$script:OdtPageHost     = 'www.microsoft.com'
+$script:SaraShortHost   = 'aka.ms'
 $script:LogFile         = $null
 $script:LogSink         = $null
 $script:CancelRequested = $false
@@ -95,6 +97,21 @@ function Test-IsAdministrator {
     return ([Security.Principal.WindowsPrincipal]$id).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
 }
 
+function Get-DnValue {
+    <# Lay gia tri cua mot thuoc tinh (O, CN...) trong Subject dang X.500 DN; ho tro gia tri co ngoac kep. $null neu khong co. #>
+    param([Parameter(Mandatory)][AllowEmptyString()][string]$Subject, [Parameter(Mandatory)][string]$Key)
+    $m = [regex]::Match($Subject, '(?:^|,)\s*' + [regex]::Escape($Key) + '\s*=\s*(?:"((?:[^"]|"")*)"|([^,]*))', 'IgnoreCase')
+    if (-not $m.Success) { return $null }
+    if ($m.Groups[1].Success) { return $m.Groups[1].Value.Replace('""', '"').Trim() }
+    return $m.Groups[2].Value.Trim()
+}
+
+function Test-MicrosoftPublisher {
+    <# Chi dung neu thuoc tinh O (Organization) cua nguoi ky la CHINH XAC 'Microsoft Corporation' (khong khop mot phan). #>
+    param([Parameter(Mandatory)][AllowEmptyString()][string]$Subject)
+    return ((Get-DnValue -Subject $Subject -Key 'O') -ceq 'Microsoft Corporation')
+}
+
 function Assert-MicrosoftSigned {
     <# Chi chap nhan file co chu ky Authenticode hop le do Microsoft Corporation ky. #>
     param([Parameter(Mandatory)][string]$Path)
@@ -102,7 +119,7 @@ function Assert-MicrosoftSigned {
     if ($sig.Status -ne 'Valid') {
         throw "File '$Path' khong co chu ky so hop le (trang thai: $($sig.Status)). Tu choi chay."
     }
-    if ($sig.SignerCertificate.Subject -notmatch 'O=Microsoft Corporation') {
+    if (-not (Test-MicrosoftPublisher -Subject $sig.SignerCertificate.Subject)) {
         throw "File '$Path' khong do Microsoft Corporation ky (nguoi ky: $($sig.SignerCertificate.Subject)). Tu choi chay."
     }
 }
@@ -413,9 +430,11 @@ function Test-KmsConnection {
 
 function Assert-DqmInternet {
     # Cai Office tai thang tu Microsoft CDN nen phai co Internet; dung som (nem loi) neu khong toi duoc. DryRun chi in ra.
-    param([switch]$NeedOdtDownload)
+    param([switch]$NeedOdtDownload, [switch]$NeedSaraDownload)
     $hosts = @($script:OfficeCdnHost)
-    if ($NeedOdtDownload) { $hosts += $script:OdtHost }
+    if ($NeedOdtDownload) { $hosts += $script:OdtPageHost; $hosts += $script:OdtHost }
+    if ($NeedSaraDownload) { $hosts += $script:SaraShortHost; $hosts += $script:OdtHost }
+    $hosts = @($hosts | Select-Object -Unique)
     if ($script:DryRun) { Write-DqmLog "[DryRun] se kiem tra ket noi HTTPS toi: $($hosts -join ', ')"; return }
     foreach ($h in $hosts) {
         Write-DqmLog "Kiem tra ket noi HTTPS toi ${h}:443 ..."
@@ -458,7 +477,7 @@ function Get-DqmCscript {
 }
 
 function Get-SaraCmd {
-    <# Tra ve duong dan GetHelpCmd.exe da kiem tra chu ky Microsoft va con han 90 ngay. #>
+    <# Tra ve duong dan GetHelpCmd.exe da kiem tra chu ky Microsoft. Tuoi file chi canh bao (mtime khong chinh xac bang ngay build). #>
     param([string]$SaraPath, [string]$WorkFolder)
 
     if ($SaraPath) {
@@ -483,11 +502,11 @@ function Get-SaraCmd {
     }
     Assert-MicrosoftSigned -Path $exe
 
-    # Moi ban SaRA ngung hoat dong 90 ngay sau ngay build (theo tai lieu Microsoft). Dung LastWriteTime (giu nguyen tu goi zip /
-    # khi copy), KHONG dung CreationTime (la luc giai nen/copy nen luon ~0). SaRA van tu tu choi khi het han -> buoc Cleanup bao loi.
+    # Moi ban SaRA ngung hoat dong 90 ngay sau ngay build (theo tai lieu Microsoft). LastWriteTime chi la uoc luong (goi zip aka.ms
+    # thuc te co mtime cu hon ngay build) nen chi canh bao, khong chan cung; SaRA van tu tu choi khi het han -> buoc Cleanup bao loi.
     $built = (Get-Item -LiteralPath $exe).LastWriteTime
     if (Test-SaraExpired -BuildDate $built) {
-        throw ("GetHelpCmd.exe (ngay file {0:yyyy-MM-dd}) da qua {1} ngay nen se khong chay. Tai ban moi tu {2}" -f $built, $script:SaraMaxAgeDays, $script:SaraDownloadUrl)
+        Write-DqmLog ("GetHelpCmd.exe co ngay file {0:yyyy-MM-dd} (qua {1} ngay). Day chi la uoc luong (ngay file co the khac ngay build), khong chan; neu that su het han thi chinh SaRA se tu choi va buoc Cleanup bao loi." -f $built, $script:SaraMaxAgeDays) 'WARN'
     }
     return $exe
 }
@@ -571,9 +590,10 @@ function Invoke-DqmRemoveKeys {
 
 function Invoke-DqmOfficeCleanup {
     <# Buoc 2 - SaRA (GetHelpCmd.exe -S OfficeScrubScenario) go sach Office. #>
-    param([string]$SaraPath, [string]$WorkFolder)
+    param([string]$SaraPath, [string]$WorkFolder, [string]$SaraExe)
     Write-DqmLog '=== BUOC 2: DON SACH OFFICE BANG SaRA (Microsoft) ===' 'INFO'
-    $exe = Get-SaraCmd -SaraPath $SaraPath -WorkFolder $WorkFolder
+    # SaraExe: da tai + kiem tra chu ky o buoc chuan bi (truoc cac buoc pha huy); khong co thi tu lay.
+    $exe = if ($SaraExe) { $SaraExe } else { Get-SaraCmd -SaraPath $SaraPath -WorkFolder $WorkFolder }
     if (-not $exe -and $script:DryRun) { $exe = 'GetHelpCmd.exe' }
     $r = Invoke-NativeCommand -FilePath $exe -ArgumentList @('-S', 'OfficeScrubScenario', '-AcceptEula', '-OfficeVersion', 'All') -TimeoutSec 3600
     if ($r.DryRun) { return }
@@ -599,6 +619,7 @@ function Invoke-DqmOfficeInstall {
         [string[]]$Language = @('en-us'),
         [string[]]$ExcludeApp = @(),
         [string]$SetupExe,
+        [string]$ResolvedSetup,
         [string]$WorkFolder,
         [switch]$ShowUI
     )
@@ -611,8 +632,12 @@ function Invoke-DqmOfficeInstall {
     if ($Version) { $xmlParams.Version = $Version }
     $xml = New-OdtConfigXml @xmlParams
 
-    Assert-DqmInternet -NeedOdtDownload:(-not $SetupExe)
-    $setup = Get-OdtSetup -SetupExe $SetupExe -WorkFolder $WorkFolder
+    # ResolvedSetup: da tai + kiem tra chu ky o buoc chuan bi (truoc cac buoc pha huy). Goi truc tiep thi tu kiem tra lai Internet va tu lay.
+    if ($ResolvedSetup) { $setup = $ResolvedSetup }
+    else {
+        Assert-DqmInternet -NeedOdtDownload:(-not $SetupExe)
+        $setup = Get-OdtSetup -SetupExe $SetupExe -WorkFolder $WorkFolder
+    }
 
     $xmlPath = Join-Path $WorkFolder 'configuration.xml'
     if ($script:DryRun) {
@@ -659,12 +684,12 @@ function Invoke-DqmOfficeActivate {
         # Khong tin trang thai LICENSED co san: phai thay chinh /act bao thanh cong cho san pham Volume.
         if ($act.TimedOut) { throw 'ospp /act qua thoi gian cho.' }
         $actItems = @(ConvertFrom-OsppActOutput -Output $act.Output | Where-Object { Test-OsppKmsProduct -Item $_ })
-        $actFailed = @($actItems | Where-Object { $_.Result -eq 'Failed' })
-        $actOk = @($actItems | Where-Object { $_.Result -eq 'Success' })
-        foreach ($f in $actFailed) { Write-DqmLog ("  /act that bai: {0} (ma {1})" -f $f.Name, $f.ErrorCode) 'ERROR' }
-        if ($actFailed.Count -gt 0 -or $actOk.Count -eq 0) {
+        # MOI san pham Volume phai co Result=Success; Failed hoac Unknown (khong thay dau hieu) deu la loi.
+        $actNotOk = @($actItems | Where-Object { $_.Result -ne 'Success' })
+        foreach ($f in $actNotOk) { Write-DqmLog ("  /act khong thanh cong: {0} (ket qua {1}, ma {2})" -f $f.Name, $f.Result, $f.ErrorCode) 'ERROR' }
+        if ($actNotOk.Count -gt 0 -or $actItems.Count -eq 0) {
             $null = Invoke-NativeCommand -FilePath $cscript -ArgumentList @('//nologo', $ospp, '/dhistorykms') -TimeoutSec 120
-            throw "ospp /act khong kich hoat thanh cong san pham Volume nao (that bai: $($actFailed.Count), exit $($act.ExitCode)). Xem log o tren (ma loi ospp /ddescr:<ma>)."
+            throw "ospp /act khong kich hoat thanh cong het san pham Volume (khong thanh cong: $($actNotOk.Count)/$($actItems.Count), exit $($act.ExitCode)). Xem log o tren (ma loi ospp /ddescr:<ma>)."
         }
     }
     $st = Invoke-NativeCommand -FilePath $cscript -ArgumentList @('//nologo', $ospp, '/dstatus') -TimeoutSec 120
@@ -747,14 +772,19 @@ function Invoke-OfficeReset {
             if (-not (Test-KmsHostName -Name $KmsHost)) { throw "Ten/IP KMS khong hop le: '$KmsHost'." }
             if ($KmsPort -lt 1 -or $KmsPort -gt 65535) { throw "Cong KMS khong hop le: $KmsPort." }
         }
-        if ($effectiveSteps.Count -gt 1) {
-            # Kiem tra som (KMS + Internet toi Microsoft), truoc cac buoc pha huy, de khong bo do may neu khong toi duoc.
-            if ($effectiveSteps -contains 'Activate') { Assert-DqmKmsReachable -KmsHost $KmsHost -KmsPort $KmsPort }
-            if ($effectiveSteps -contains 'Install') { Assert-DqmInternet -NeedOdtDownload:(-not $SetupExe) }
-        }
+        $needSara = ($effectiveSteps -contains 'Cleanup') -and -not $SaraPath
+        $needOdt = ($effectiveSteps -contains 'Install') -and -not $SetupExe
+        # Kiem tra som (KMS + moi host Microsoft se tai tu do), truoc cac buoc pha huy, de khong bo do may neu khong toi duoc.
+        if ($effectiveSteps -contains 'Activate' -and $effectiveSteps.Count -gt 1) { Assert-DqmKmsReachable -KmsHost $KmsHost -KmsPort $KmsPort }
+        if ($effectiveSteps -contains 'Install' -or $needSara) { Assert-DqmInternet -NeedOdtDownload:$needOdt -NeedSaraDownload:$needSara }
 
         $work = Join-Path ([IO.Path]::GetTempPath()) ('OfficeDQM_{0:yyyyMMdd_HHmmss}' -f (Get-Date))
         if (-not $DryRun) { New-Item -ItemType Directory -Path $work -Force | Out-Null }
+
+        # Chuan bi: tai + kiem tra chu ky SaRA/ODT TRUOC khi go key/Office; loi o day thi may chua bi dong cham.
+        $saraExe = $null; $odtExe = $null
+        if ($effectiveSteps -contains 'Cleanup') { $saraExe = Get-SaraCmd -SaraPath $SaraPath -WorkFolder $work; if (-not $saraExe -and $DryRun) { $saraExe = 'GetHelpCmd.exe' } }
+        if ($effectiveSteps -contains 'Install') { $odtExe = Get-OdtSetup -SetupExe $SetupExe -WorkFolder $work }
 
         # Thu tu co dinh bat chap thu tu nguoi dung nhap: xoa key (can ospp con) -> SaRA -> cai -> kich hoat.
         $order = @('RemoveKeys', 'Cleanup', 'Install', 'Activate') | Where-Object { $effectiveSteps -contains $_ }
@@ -764,9 +794,9 @@ function Invoke-OfficeReset {
                 Test-DqmCancel
                 switch ($s) {
                     'RemoveKeys' { Invoke-DqmRemoveKeys -RemoveWindowsKey:$RemoveWindowsKey }
-                    'Cleanup'    { Invoke-DqmOfficeCleanup -SaraPath $SaraPath -WorkFolder $work }
+                    'Cleanup'    { Invoke-DqmOfficeCleanup -SaraPath $SaraPath -WorkFolder $work -SaraExe $saraExe }
                     'Install'    { Invoke-DqmOfficeInstall -Suite $Suite -Edition $Edition -AddOn $AddOn -Channel $Channel -Version $Version `
-                                       -Architecture $Architecture -Language $Language -ExcludeApp $ExcludeApp -SetupExe $SetupExe `
+                                       -Architecture $Architecture -Language $Language -ExcludeApp $ExcludeApp -SetupExe $SetupExe -ResolvedSetup $odtExe `
                                        -WorkFolder $work -ShowUI:$ShowInstallUI }
                     'Activate'   { Invoke-DqmOfficeActivate -KmsHost $KmsHost -KmsPort $KmsPort }
                 }
@@ -785,5 +815,5 @@ function Invoke-OfficeReset {
     finally { $script:DryRun = $false; $script:LogSink = $null }
 }
 
-Export-ModuleMember -Function Invoke-OfficeReset, Request-DqmCancel, Test-KmsHostName, Test-KmsConnection, Test-TcpConnection, New-OdtConfigXml, `
+Export-ModuleMember -Function Invoke-OfficeReset, Test-MicrosoftPublisher, Get-DnValue, Request-DqmCancel, Test-KmsHostName, Test-KmsConnection, Test-TcpConnection, New-OdtConfigXml, `
     Get-OdtChannel, Get-OdtDownloadUrl, Test-OsppKmsProduct, Test-SaraExpired, ConvertFrom-OsppActOutput, ConvertFrom-OsppStatus, ConvertFrom-SaraOutput, Get-SaraResultKind, Invoke-NativeCommand, Initialize-DqmLog, ConvertTo-QuotedArgument
