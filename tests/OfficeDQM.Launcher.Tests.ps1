@@ -593,14 +593,21 @@ Describe 'TC-11 GUI khong con Anchor o man 1; moi o man 1 lay toa do/kich thuoc 
         $strip = '^(?i:script|global|local):'
         # Cac cap (Control, Rect) cua moi loi goi Set-GuiRect: tham so dat ten, ca dang "-Control $x" lan "-Control:$x".
         $pairs = @($script:setRectCalls | ForEach-Object {
-                $ctl = $null; $rect = $null
+                $ctl = $null; $rect = $null; $nCtl = 0; $nRect = 0; $nOther = 0
                 $els = @($_.CommandElements)
-                for ($i = 0; $i -lt $els.Count; $i++) {
+                $used = @{}
+                for ($i = 1; $i -lt $els.Count; $i++) {
+                    if ($used.ContainsKey($i)) { continue }
                     $e = $els[$i]
-                    if ($e -isnot [System.Management.Automation.Language.CommandParameterAst]) { continue }
-                    $arg = if ($null -ne $e.Argument) { $e.Argument } elseif ($i + 1 -lt $els.Count) { $els[$i + 1] } else { $null }
-                    if ($e.ParameterName -eq 'Control') { $ctl = $arg }
-                    if ($e.ParameterName -eq 'Rect') { $rect = $arg }
+                    if ($e -isnot [System.Management.Automation.Language.CommandParameterAst]) { $nOther++; continue }
+                    $arg = $null
+                    if ($null -ne $e.Argument) { $arg = $e.Argument }
+                    elseif ($i + 1 -lt $els.Count -and $els[$i + 1] -isnot [System.Management.Automation.Language.CommandParameterAst]) { $arg = $els[$i + 1]; $used[$i + 1] = $true }
+                    # PowerShell cho viet tat ten tham so (-Con, -R): dem theo tien to, moi lan xuat hien tinh 1.
+                    $pn = "$($e.ParameterName)"
+                    if ($pn.Length -gt 0 -and 'Control'.StartsWith($pn, [System.StringComparison]::OrdinalIgnoreCase)) { $nCtl++; $ctl = $arg }
+                    elseif ($pn.Length -gt 0 -and 'Rect'.StartsWith($pn, [System.StringComparison]::OrdinalIgnoreCase)) { $nRect++; $rect = $arg }
+                    else { $nOther++ }
                 }
                 $rectName = $null
                 if ($rect -is [System.Management.Automation.Language.MemberExpressionAst] -and
@@ -608,7 +615,7 @@ Describe 'TC-11 GUI khong con Anchor o man 1; moi o man 1 lay toa do/kich thuoc 
                     (($rect.Expression.VariablePath.UserPath -replace $strip, '') -in $script:layoutVars)) { $rectName = "$($rect.Member)" }
                 $ctlName = $null
                 if ($ctl -is [System.Management.Automation.Language.VariableExpressionAst]) { $ctlName = ($ctl.VariablePath.UserPath -replace $strip, '') }
-                [pscustomobject]@{ Rect = $rectName; Control = $ctlName }
+                [pscustomobject]@{ Rect = $rectName; Control = $ctlName; Dup = ($nCtl -gt 1 -or $nRect -gt 1); Extra = ($nOther -gt 0) }
             })
         # Bang cap chuan (o layout -> ten bien control), khoa cung cho CA 15 o: 8 o co san + 7 o nhan/chu thich dung bien rieng.
         $expected = @{
@@ -619,6 +626,8 @@ Describe 'TC-11 GUI khong con Anchor o man 1; moi o man 1 lay toa do/kich thuoc 
         }
         # Moi loi goi Set-GuiRect phai la mot cap (Control <bien>, Rect <bien layout>.<o>) doc duoc; khong co loi goi thua/khac.
         $script:setRectCalls.Count | Should -Be 15 -Because 'dung 15 loi goi Set-GuiRect, khong them loi goi nao khac'
+        @($pairs | Where-Object { $_.Dup }).Count | Should -Be 0 -Because 'moi Set-GuiRect chi co MOT -Control va MOT -Rect (tham so lap lai gay loi bind trong PowerShell va hong GUI)'
+        @($pairs | Where-Object { $_.Extra }).Count | Should -Be 0 -Because 'Set-GuiRect khong co doi so thua/vi tri/tham so khac ngoai -Control va -Rect'
         @($pairs | Where-Object { -not $_.Rect -or -not $_.Control }).Count | Should -Be 0 -Because 'moi Set-GuiRect phai co -Control <bien> va -Rect <bien layout>.<o>'
         $mine = @($pairs | Where-Object { $_.Rect -eq $Name })
         $mine.Count | Should -Be 1 -Because "phai co dung 1 loi goi Set-GuiRect cho o $Name"
