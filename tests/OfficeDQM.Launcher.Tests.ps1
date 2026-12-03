@@ -58,6 +58,13 @@ BeforeAll {
         foreach ($m in [regex]::Matches($Text, '(?i)\bkms[-_]?\d+\b')) { $found.Add($m.Value.ToLowerInvariant()) }
         @($found)
     }
+    # IPv4 thuoc day rieng (10.x.x.x, 192.168.x.x, 172.16-31.x.x). Test khong nhung IP that: chi do theo mau, va chi cho phep vai IP gia dung lam fixture.
+    $script:PrivateIpRx = '(?<![\d.])(?:10\.\d{1,3}\.\d{1,3}\.\d{1,3}|192\.168\.\d{1,3}\.\d{1,3}|172\.(?:1[6-9]|2\d|3[01])\.\d{1,3}\.\d{1,3})(?!\d|\.\d)'
+    $script:FakePrivateIps = @('10.0.0.5', '10.1.2.3', '192.168.0.1', '172.16.0.1', '172.31.9.9')
+    function Find-PrivateIpRefs {
+        param([string]$Text)
+        @([regex]::Matches($Text, $script:PrivateIpRx) | ForEach-Object { $_.Value })
+    }
     # Mo phong dong gui `powershell ... -Command "<ma>"`: chay ma do voi Get-ChildItem/Unblock-File gia (ghi tham so) va DQM_DIR = $DirPath.
     function Invoke-UnblockSimulation {
         param([string]$Cmd, [string]$DirPath)
@@ -350,7 +357,7 @@ Describe 'TC-7 file cau hinh trong goi sai: khong nem loi, bo qua dung cach' {
         $d.KmsPort | Should -Be 1690
         $d.Source | Should -Be 'user'
     }
-    It 'cong sai (<Port>): giu host, dung cong 1688' -ForEach @('0', '70000', '-5', '"abc"', '1688.5', 'null') {
+    It 'cong sai (<Port>): giu host, dung cong 1688' -ForEach @(@{ Port = '0' }, @{ Port = '70000' }, @{ Port = '-5' }, @{ Port = '"abc"' }, @{ Port = '1688.5' }, @{ Port = 'null' }) {
         Set-Content -LiteralPath $script:pkg -Value ('{{"KmsHost":"kms.congty.local","KmsPort":{0}}}' -f $Port)
         $d = Get-GuiKmsDefaults -ToolRoot $script:tool -UserConfigPath $script:user
         $d.KmsHost | Should -Be 'kms.congty.local'
@@ -460,14 +467,22 @@ Describe 'TC-9 repo: kms.config.json nam trong .gitignore, chi co file mau, khon
         $d.KmsHost | Should -Be 'kms.congty.local'
         $d.Source | Should -Be 'package'
     }
-    It 'khong file nao trong repo (tru .git) chua IP KMS that (ghep chuoi de chinh file test khong tu bat)' {
-        $needle = '10.20.' + '2.19'
+    It 'bo do IP rieng bat 10.x / 192.168.x / 172.16-31.x va khong bat dia chi ngoai day rieng, so phien ban, so cong' {
+        (Find-PrivateIpRefs -Text 'a 10.1.2.3 b') | Should -Be @('10.1.2.3')
+        (Find-PrivateIpRefs -Text 'host=192.168.0.1:1688') | Should -Be @('192.168.0.1')
+        (Find-PrivateIpRefs -Text '172.16.0.1 va 172.31.9.9') | Should -Be @('172.16.0.1', '172.31.9.9')
+        (Find-PrivateIpRefs -Text '172.15.0.1 172.32.0.1 192.0.2.10 8.8.8.8 127.0.0.1 16.0.4266.1001 10.0.19045.1234') | Should -BeNullOrEmpty
+    }
+    It 'khong file nao trong repo (tru .git) chua IPv4 thuoc day rieng, ngoai vai IP gia fixture' {
         $files = @(Get-ChildItem -LiteralPath $script:Root -File -Recurse -Force | Where-Object { $_.FullName -notmatch '[\\/]\.git[\\/]' })
         $files.Count | Should -BeGreaterThan 5
+        $bad = @()
         foreach ($f in $files) {
             if ($f.Extension -in '.dll', '.exe', '.png', '.jpg', '.zip') { continue }
-            (Get-Content -LiteralPath $f.FullName -Raw -ErrorAction SilentlyContinue) | Should -Not -Match ([regex]::Escape($needle)) -Because $f.FullName
+            $refs = @(Find-PrivateIpRefs -Text (Get-Content -LiteralPath $f.FullName -Raw -ErrorAction SilentlyContinue) | Where-Object { $_ -notin $script:FakePrivateIps })
+            if ($refs.Count -gt 0) { $bad += $f.FullName }
         }
+        $bad | Should -BeNullOrEmpty -Because 'file chua IPv4 rieng khong thuoc fixture gia (khong in gia tri IP)'
     }
     It 'Gui/, Launch.cmd, kms.config.example.json, README khong co IPv4/hostname noi bo (chi cho phep vi du gia kms.congty.local)' {
         $files = @(Get-ChildItem -LiteralPath $script:GuiDir -File -Recurse) + @(Get-Item $script:LaunchPath) + @(Get-Item (Join-Path $script:Root 'kms.config.example.json')) + @(Get-Item (Join-Path $script:Root 'README.md'))
@@ -689,6 +704,6 @@ Describe 'TC-12 README: muc "Danh cho nguoi dung cuoi" va huong dan kms.config.j
         $script:readme | Should -Match '(?i)\.gitignore|không (?:nằm|được đưa|commit)[^\r\n]*git|không đưa lên git'
     }
     It 'README khong chua IP that cua KMS' {
-        $script:readme | Should -Not -Match ([regex]::Escape('10.20.' + '2.19'))
+        @(Find-PrivateIpRefs -Text $script:readme).Count | Should -Be 0 -Because 'README khong duoc chua IPv4 rieng (khong in gia tri IP)'
     }
 }
