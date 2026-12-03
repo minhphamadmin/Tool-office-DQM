@@ -290,6 +290,38 @@ function Test-KmsHostName {
 
 #region Tim cong cu
 
+function Test-KmsConnection {
+    # Thu mo ket noi TCP toi KMS host:port. Tra ve $true/$false, khong nem loi.
+    param(
+        [Parameter(Mandatory)][string]$KmsHost,
+        [int]$KmsPort = 1688,
+        [int]$TimeoutMs = 5000
+    )
+    $client = New-Object System.Net.Sockets.TcpClient
+    try {
+        $iar = $client.BeginConnect($KmsHost, $KmsPort, $null, $null)
+        if (-not $iar.AsyncWaitHandle.WaitOne($TimeoutMs)) { return $false }
+        $client.EndConnect($iar)
+        return [bool]$client.Connected
+    }
+    catch { return $false }
+    finally { $client.Close() }
+}
+
+function Assert-DqmKmsReachable {
+    # Dung quy trinh (nem loi) neu KMS noi bo khong ket noi duoc; DryRun chi in ra, khong ket noi.
+    param(
+        [Parameter(Mandatory)][string]$KmsHost,
+        [int]$KmsPort = 1688
+    )
+    if ($script:DryRun) { Write-DqmLog "[DryRun] se kiem tra ket noi TCP toi ${KmsHost}:${KmsPort}"; return }
+    Write-DqmLog "Kiem tra ket noi TCP toi KMS ${KmsHost}:${KmsPort} ..."
+    if (-not (Test-KmsConnection -KmsHost $KmsHost -KmsPort $KmsPort)) {
+        throw "Khong ket noi duoc toi KMS noi bo ${KmsHost}:${KmsPort}, kiem tra mang/tuong lua truoc khi kich hoat."
+    }
+    Write-DqmLog 'Ket noi KMS OK.' 'OK'
+}
+
 function Get-OsppPath {
     $roots = @($env:ProgramFiles, ${env:ProgramFiles(x86)}) | Where-Object { $_ }
     foreach ($r in $roots) {
@@ -440,7 +472,7 @@ function Invoke-DqmOfficeInstall {
 }
 
 function Invoke-DqmOfficeActivate {
-    <# Buoc 4 - ospp.vbs /sethst /setprt /act toi KMS noi bo, kiem tra bang /dstatus. #>
+    <# Buoc 4 - kiem tra KMS song, roi ospp.vbs /sethst /setprt /act, kiem tra bang /dstatus. #>
     param(
         [Parameter(Mandatory)][string]$KmsHost,
         [int]$KmsPort = 1688
@@ -450,18 +482,7 @@ function Invoke-DqmOfficeActivate {
     if ($KmsPort -lt 1 -or $KmsPort -gt 65535) { throw "Cong KMS khong hop le: $KmsPort." }
     $cscript = Get-DqmCscript
 
-    if (-not $script:DryRun) {
-        Write-DqmLog "Kiem tra ket noi TCP toi ${KmsHost}:${KmsPort} ..."
-        $client = New-Object System.Net.Sockets.TcpClient
-        try {
-            $iar = $client.BeginConnect($KmsHost, $KmsPort, $null, $null)
-            if (-not $iar.AsyncWaitHandle.WaitOne(5000) -or -not $client.Connected) {
-                throw "Khong ket noi duoc toi KMS ${KmsHost}:${KmsPort} (kiem tra mang noi bo/VPN/firewall)."
-            }
-        }
-        finally { $client.Close() }
-        Write-DqmLog 'Ket noi KMS OK.' 'OK'
-    }
+    Assert-DqmKmsReachable -KmsHost $KmsHost -KmsPort $KmsPort
 
     $ospp = Get-OsppPath
     if (-not $ospp -and -not $script:DryRun) { throw 'Khong tim thay ospp.vbs - Office chua duoc cai (chay buoc cai truoc).' }
@@ -526,6 +547,13 @@ function Invoke-OfficeReset {
             if ([Environment]::Is64BitOperatingSystem -and -not [Environment]::Is64BitProcess) { throw 'Hay chay bang PowerShell 64-bit.' }
         }
 
+        if ($Steps -contains 'Activate') {
+            if (-not (Test-KmsHostName -Name $KmsHost)) { throw "Ten/IP KMS khong hop le: '$KmsHost'." }
+            if ($KmsPort -lt 1 -or $KmsPort -gt 65535) { throw "Cong KMS khong hop le: $KmsPort." }
+            # Kiem tra som, truoc cac buoc pha huy (go key/Office), de khong bo do may neu KMS khong toi duoc.
+            if ($Steps.Count -gt 1) { Assert-DqmKmsReachable -KmsHost $KmsHost -KmsPort $KmsPort }
+        }
+
         $work = Join-Path ([IO.Path]::GetTempPath()) ('OfficeDQM_{0:yyyyMMdd_HHmmss}' -f (Get-Date))
         New-Item -ItemType Directory -Path $work -Force | Out-Null
 
@@ -557,5 +585,5 @@ function Invoke-OfficeReset {
     finally { $script:DryRun = $false; $script:LogSink = $null }
 }
 
-Export-ModuleMember -Function Invoke-OfficeReset, Request-DqmCancel, Test-KmsHostName, New-OdtConfigXml, `
+Export-ModuleMember -Function Invoke-OfficeReset, Request-DqmCancel, Test-KmsHostName, Test-KmsConnection, New-OdtConfigXml, `
     ConvertFrom-OsppStatus, ConvertFrom-SaraOutput, Get-SaraResultKind, Invoke-NativeCommand, Initialize-DqmLog, ConvertTo-QuotedArgument

@@ -25,7 +25,9 @@ Thứ tự thực hiện cố định, dừng ở bước đầu tiên lỗi:
 1. **RemoveKeys** — `ospp.vbs /unpkey:<5 ký tự cuối>` cho từng key đang cài + `/remhst`; `slmgr.vbs /ckms` và `/cpky`. (Chạy *trước* SaRA vì `ospp.vbs` chỉ còn khi Office còn trên máy; nếu không có Office thì bỏ qua phần Office.)
 2. **Cleanup** — `GetHelpCmd.exe -S OfficeScrubScenario -AcceptEula -OfficeVersion All`. Mã `68` (không thấy Office) coi là máy đã sạch. Mã `06` (Office đang mở) → đóng Office rồi chạy lại. Khuyến nghị khởi động lại máy sau bước này.
 3. **Install** — sinh `configuration.xml` (kênh `PerpetualVL2021`/`PerpetualVL2024`, khoá GVLK công khai của Microsoft, `SourcePath` = nguồn nội bộ, `RemoveMSI`) rồi `setup.exe /configure`.
-4. **Activate** — kiểm tra TCP tới KMS, `ospp.vbs /sethst:<host>` + `/setprt:<port>` + `/act`, rồi `/dstatus`; thành công khi mọi sản phẩm `LICENSED`.
+4. **Activate** — kiểm tra TCP tới KMS (không kết nối được thì **dừng**, báo lỗi, không chạy activate), `ospp.vbs /sethst:<host>` + `/setprt:<port>` + `/act`, rồi `/dstatus`; thành công khi mọi sản phẩm `LICENSED`.
+
+Khi chạy nhiều bước và có `Activate`, tool kiểm tra KMS **ngay từ đầu** (trước khi gỡ key/Office) để không bỏ dở máy nếu KMS không tới được; bước `Activate` kiểm tra lại một lần nữa ngay trước khi kích hoạt. `-DryRun` chỉ in ra, không kết nối.
 
 ## Chuẩn bị nguồn cài (một lần)
 

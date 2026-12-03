@@ -109,6 +109,68 @@ Describe 'Invoke-OfficeReset tham so' {
     }
 }
 
+Describe 'Test-KmsConnection' {
+    It 'tra ve true khi co server dang lang nghe' {
+        $l = New-Object System.Net.Sockets.TcpListener([System.Net.IPAddress]::Loopback, 0)
+        $l.Start()
+        try { Test-KmsConnection -KmsHost '127.0.0.1' -KmsPort ($l.LocalEndpoint.Port) -TimeoutMs 3000 | Should -BeTrue }
+        finally { $l.Stop() }
+    }
+    It 'tra ve false khi cong dong (khong nem loi)' {
+        $l = New-Object System.Net.Sockets.TcpListener([System.Net.IPAddress]::Loopback, 0)
+        $l.Start(); $port = $l.LocalEndpoint.Port; $l.Stop()
+        Test-KmsConnection -KmsHost '127.0.0.1' -KmsPort $port -TimeoutMs 3000 | Should -BeFalse
+    }
+    It 'tra ve false khi ten may khong phan giai duoc' {
+        Test-KmsConnection -KmsHost 'khong-ton-tai.invalid' -KmsPort 1688 -TimeoutMs 3000 | Should -BeFalse
+    }
+}
+
+Describe 'Assert-DqmKmsReachable' {
+    BeforeAll {
+        $l = New-Object System.Net.Sockets.TcpListener([System.Net.IPAddress]::Loopback, 0)
+        $l.Start(); $script:deadPort = $l.LocalEndpoint.Port; $l.Stop()
+        Initialize-DqmLog -Folder $TestDrive | Out-Null
+    }
+    It 'nem loi tieng Viet ro rang khi KMS khong ket noi duoc (khong DryRun)' {
+        InModuleScope OfficeDQM -Parameters @{ port = $script:deadPort } {
+            param($port)
+            $script:DryRun = $false
+            { Assert-DqmKmsReachable -KmsHost '127.0.0.1' -KmsPort $port } |
+                Should -Throw "Khong ket noi duoc toi KMS noi bo 127.0.0.1:${port}, kiem tra mang/tuong lua truoc khi kich hoat."
+        }
+    }
+    It 'khong nem loi khi KMS dang lang nghe' {
+        $l = New-Object System.Net.Sockets.TcpListener([System.Net.IPAddress]::Loopback, 0)
+        $l.Start()
+        try {
+            InModuleScope OfficeDQM -Parameters @{ port = $l.LocalEndpoint.Port } {
+                param($port)
+                $script:DryRun = $false
+                { Assert-DqmKmsReachable -KmsHost '127.0.0.1' -KmsPort $port } | Should -Not -Throw
+            }
+        }
+        finally { $l.Stop() }
+    }
+    It 'DryRun khong ket noi that (cong dong van khong loi)' {
+        InModuleScope OfficeDQM -Parameters @{ port = $script:deadPort } {
+            param($port)
+            $script:DryRun = $true
+            try { { Assert-DqmKmsReachable -KmsHost '127.0.0.1' -KmsPort $port } | Should -Not -Throw }
+            finally { $script:DryRun = $false }
+        }
+    }
+}
+
+Describe 'Invoke-OfficeReset kiem tra KmsHost som' {
+    It 'tu choi KmsHost co ky tu nguy hiem ngay tu dau' {
+        { Invoke-OfficeReset -Steps Activate -KmsHost 'x;calc' -DryRun -LogFolder $TestDrive } | Should -Throw '*khong hop le*'
+    }
+    It 'tu choi cong ngoai khoang ngay tu dau' {
+        { Invoke-OfficeReset -Steps Activate -KmsHost 'kms01' -KmsPort 70000 -DryRun -LogFolder $TestDrive } | Should -Throw '*Cong KMS khong hop le*'
+    }
+}
+
 Describe 'ConvertTo-QuotedArgument' {
     It 'giu nguyen doi so khong co khoang trang' {
         ConvertTo-QuotedArgument -Value '/dstatus' | Should -Be '/dstatus'
