@@ -80,7 +80,7 @@ BeforeAll {
         try {
             Remove-Item Env:DQM_SELF -ErrorAction SilentlyContinue
             foreach ($l in $exp) { if ((Get-CmdCommandPart -Line $l) -match '(?i)^set\s+"DQM_SELF=(.*)"\s*$') { $env:DQM_SELF = $Matches[1] } }
-            $line = $exp | Where-Object { (Get-CmdCommandPart -Line $_) -match '(?i)^"?(?:powershell|pwsh)(?:\.exe)?"?\s' -and $_ -match '(?i)\s-(?:c|command)\s' } | Select-Object -First 1
+            $line = $exp | Where-Object { (Get-CmdCommandPart -Line $_) -match '(?i)^"?(?:powershell|pwsh)(?:\.exe)?"?\s' -and $_ -match '(?i)\s-(?:c|command)\s' -and $_ -match '(?i)\bStart-Process\b' } | Select-Object -First 1
             if (-not $line) { $res.Error = 'khong co dong powershell -Command'; return $res }
             if ((Get-CmdCommandPart -Line $line) -notmatch '(?i)\s-(?:c|command)\s+"(.*)"\s*$') { $res.Error = 'khong tach duoc chuoi sau -Command'; return $res }
             $code = $Matches[1] -replace '\\"', '"'
