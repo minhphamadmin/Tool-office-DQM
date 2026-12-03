@@ -283,11 +283,12 @@ function Get-SettingsFromControls {
 
 function Complete-Job {
     # Lay ket qua roi giai phong job nen (Receive -> Close moi lan job ket thuc, ke ca khi Receive loi).
-    try { $received = Receive-GuiJobResult -Job $script:Job }
-    finally {
-        Close-GuiJob -Job $script:Job
-        $script:Job = $null
+    # $script:Job luon ve null, ke ca khi Close-GuiJob ngem loi (neu khong FormClosing se chan dong cua so mai mai).
+    try {
+        try { $received = Receive-GuiJobResult -Job $script:Job }
+        finally { Close-GuiJob -Job $script:Job }
     }
+    finally { $script:Job = $null }
     $received
 }
 
