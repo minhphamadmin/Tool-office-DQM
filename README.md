@@ -78,6 +78,7 @@ Bấm đúp **`Launch.cmd`** → Windows hỏi quyền quản trị (UAC) → m�
 
 - GUI chỉ là lớp mỏng gọi `Invoke-OfficeReset` (không có logic nghiệp vụ riêng): `Gui/OfficeDQM.GuiLogic.psm1` (logic thuần, có test) + `Gui/OfficeDQM-Gui.ps1` (WinForms).
 - KMS host/cổng được nhớ ở `%ProgramData%\OfficeDQM\config.json` (chỉ hai trường này; **không** nằm trong repo). Mặc định để trống.
+- `Launch.cmd` truyền đường dẫn của chính nó sang tiến trình nâng quyền bằng biến môi trường `DQM_SELF` (không dán vào mã PowerShell), nên chạy được từ thư mục có `$`, dấu huyền, `'`, `(x86)`; thư mục có `%` hoặc `&` trong tên có thể bị cmd.exe từ chối — xem TC-16(i).
 - `Launch.cmd` dùng Windows PowerShell 64-bit (`Sysnative` nếu cần), `-STA`, `-ExecutionPolicy Bypass` (chỉ trong tiến trình đó) vì bản này **chưa ký số**; đổi sang `AllSigned` khi có chứng chỉ (`Set-AuthenticodeSignature`). Không có `.exe`, không nén/làm rối mã, không `-EncodedCommand`/`-WindowStyle Hidden`.
 - GUI không có tuỳ chọn kênh cập nhật, phiên bản build, 32-bit, nhiều ngôn ngữ cùng lúc, nguồn cài local — dùng dòng lệnh (`Invoke-OfficeReset.ps1`) cho các trường hợp đó.
 
