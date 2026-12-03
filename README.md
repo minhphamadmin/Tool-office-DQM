@@ -72,12 +72,23 @@ Mở PowerShell **64-bit bằng quyền Administrator**:
 
 Mã thoát: `0` thành công, `1` có bước lỗi. Log đầy đủ nằm trong `-LogFolder`.
 
+## Giao diện (GUI)
+
+Bấm đúp **`Launch.cmd`** → Windows hỏi quyền quản trị (UAC) → mở cửa sổ **Office-DQM** gồm 4 màn hình: **Cấu hình** (KMS host + cổng, bộ Office, phiên bản, Visio/Project, ngôn ngữ; mục "Nâng cao" có "Gỡ cả key Windows", mặc định tắt) → **Xác nhận** ([Bắt đầu] / [Chạy thử (DryRun)] / [Quay lại]) → **Tiến trình** (4 bước, log màu, [Hủy] chỉ có hiệu lực cuối bước đang chạy, cửa sổ không bị treo) → **Kết quả** (trạng thái `LICENSED`, hoặc bước lỗi + gợi ý tiếng Việt + [Chạy lại từ bước lỗi]; [Sao chép log], [Mở thư mục log], [Khởi động lại máy] luôn hỏi xác nhận).
+
+- GUI chỉ là lớp mỏng gọi `Invoke-OfficeReset` (không có logic nghiệp vụ riêng): `Gui/OfficeDQM.GuiLogic.psm1` (logic thuần, có test) + `Gui/OfficeDQM-Gui.ps1` (WinForms).
+- KMS host/cổng được nhớ ở `%ProgramData%\OfficeDQM\config.json` (chỉ hai trường này; **không** nằm trong repo). Mặc định để trống.
+- `Launch.cmd` dùng Windows PowerShell 64-bit (`Sysnative` nếu cần), `-STA`, `-ExecutionPolicy Bypass` (chỉ trong tiến trình đó) vì bản này **chưa ký số**; đổi sang `AllSigned` khi có chứng chỉ (`Set-AuthenticodeSignature`). Không có `.exe`, không nén/làm rối mã, không `-EncodedCommand`/`-WindowStyle Hidden`.
+- GUI không có tuỳ chọn kênh cập nhật, phiên bản build, 32-bit, nhiều ngôn ngữ cùng lúc, nguồn cài local — dùng dòng lệnh (`Invoke-OfficeReset.ps1`) cho các trường hợp đó.
+
 ## Kiểm thử
 
 ```powershell
 Install-Module Pester -MinimumVersion 5.5 -Scope CurrentUser
 Invoke-Pester -Path .\tests
 ```
+
+`tests\OfficeDQM.Gui.Tests.ps1` kiểm logic GUI (TC-1…TC-15 trong `docs/specs/HOM-389.md`) trên Linux/Windows; **phần WinForms/UAC thật chỉ kiểm tay** (TC-16, bên dưới).
 
 Test phủ: sinh XML cho từng `-Suite`/kênh/ngôn ngữ, tìm link ODT, đọc kết quả `ospp`/SaRA, quote tham số, kiểm tra tham số/kết nối/chữ ký (mô phỏng), và **điều phối** (mock các bước: thứ tự, kiểm tra trước khi phá huỷ, dừng ở bước lỗi, `/act` lỗi). **Chưa có kiểm thử tự động trên Windows thật**: cần chạy thử trên máy/VM Windows có KMS nội bộ (xem mục dưới).
 
@@ -88,6 +99,17 @@ Test phủ: sinh XML cho từng `-Suite`/kênh/ngôn ngữ, tìm link ODT, đọ
 3. `cscript "%ProgramFiles%\Microsoft Office\Office16\ospp.vbs" /dstatus` → Visio/Project `---LICENSED---` (dòng Microsoft 365 không tính); `/dhistorykms` thấy KMS host nội bộ. Đăng nhập tài khoản trong Word để kích hoạt Microsoft 365 Apps.
 4. Xác nhận Visio/Project Volume mở được **cùng lúc** với M365 Apps (kênh cùng `Current`); nếu ODT báo lỗi kênh/xung đột, báo lại kèm log trong `%TEMP%\OfficeDQM_*`.
 5. Nếu Defender hay AV khác cảnh báo ở bước nào, **báo lại**, không thêm kỹ thuật né AV.
+
+### Nghiệm thu GUI (TC-16, kiểm tay trên máy Windows có Internet + KMS)
+
+a. Bấm `Launch.cmd` → hiện UAC → cửa sổ mở bằng PowerShell 64-bit, tiếng Việt hiển thị đúng dấu.
+b. 4 màn hình chuyển được, [Quay lại] giữ dữ liệu.
+c. [Chạy thử] in lệnh, không tạo file.
+d. Chạy thật: cửa sổ vẫn kéo/thu nhỏ được khi SaRA/ODT chạy, log cuộn, thời gian trôi.
+e. [Hủy] giữa SaRA: hộp thoại giải thích, dừng sau khi SaRA xong, không bước sau nào chạy.
+f. Lỗi (mở Word rồi chạy) → màn Kết quả báo "Office đang mở", [Chạy lại từ bước lỗi] chạy tiếp.
+g. [Sao chép log], [Mở thư mục log], [Khởi động lại máy] (hỏi xác nhận, thử bấm Không).
+h. Chạy lại 3 lần liên tiếp (thành công, lỗi, hủy): không còn tiến trình PowerShell con thừa (Task Manager), bộ nhớ không tăng dần.
 
 ## Các file cũ
 

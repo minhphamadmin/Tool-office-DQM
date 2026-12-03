@@ -399,7 +399,7 @@ function Get-GuiErrorHint {
         @{ P = 'Ten/IP KMS khong hop le'; H = 'KMS host không hợp lệ: chỉ nhập tên máy hoặc IPv4 (chữ, số, dấu chấm, gạch ngang), không có khoảng trắng hay ký tự đặc biệt.' }
         @{ P = 'ospp'; H = 'Kích hoạt bằng ospp không thành công: kiểm tra KMS host/cổng, mạng tới KMS, và Office Volume đã cài đúng (xem mã lỗi ospp trong log, tra bằng ospp /ddescr).' }
         @{ P = 'LICENSED'; H = 'Có sản phẩm chưa ở trạng thái LICENSED: xem log, kiểm tra KMS host/cổng rồi chạy lại bước Kích hoạt.' }
-        @{ P = 'da huy quy trinh'; H = 'Bạn đã hủy quy trình. Các bước đã xong được giữ nguyên; bấm [Chạy lại từ bước lỗi] để tiếp tục.' }
+        @{ P = 'da huy quy trinh'; H = 'Bạn đã hủy quy trình. Các bước đã xong được giữ nguyên; bấm nút chạy tiếp ở màn Kết quả để làm nốt các bước còn lại.' }
     )
     foreach ($r in $rules) {
         if ($m -match $r.P) {
