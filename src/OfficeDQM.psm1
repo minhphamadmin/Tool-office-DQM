@@ -48,14 +48,20 @@ $script:OfficeCatalog = @{
 function Initialize-DqmLog {
     param(
         [Parameter(Mandatory)][string]$Folder,
-        [scriptblock]$Sink
+        [scriptblock]$Sink,
+        [switch]$NoFile
     )
+    $script:LogSink = $Sink
+    $script:CancelRequested = $false
+    if ($NoFile) {
+        # DryRun: chi in ra man hinh/Sink, khong tao file nao tren dia.
+        $script:LogFile = $null
+        return $null
+    }
     if (-not (Test-Path -LiteralPath $Folder)) {
         New-Item -ItemType Directory -Path $Folder -Force | Out-Null
     }
     $script:LogFile = Join-Path $Folder ('OfficeDQM_{0:yyyyMMdd_HHmmss}.log' -f (Get-Date))
-    $script:LogSink = $Sink
-    $script:CancelRequested = $false
     return $script:LogFile
 }
 
@@ -198,6 +204,12 @@ function ConvertFrom-SaraOutput {
     [pscustomobject]@{ Code = $code; Message = $text }
 }
 
+function Test-SaraExpired {
+    <# $true neu ban SaRA da qua han 90 ngay ke tu ngay build. #>
+    param([Parameter(Mandatory)][datetime]$BuildDate, [datetime]$Now = (Get-Date))
+    return (($Now - $BuildDate).TotalDays -gt $script:SaraMaxAgeDays)
+}
+
 function Get-SaraResultKind {
     <# 0 = xong, 68 = khong thay Office de go (khong phai loi), con lai la loi. #>
     param($Code, [int]$ExitCode)
@@ -228,6 +240,24 @@ function ConvertFrom-OsppStatus {
         elseif ($cur -and $l -match 'ERROR CODE:\s*(\S+)') { $cur.ErrorCode = $Matches[1].Trim() }
     }
     if ($cur) { $items.Add([pscustomobject]$cur) }
+    return $items.ToArray()
+}
+
+function ConvertFrom-OsppActOutput {
+    <# Doc ket qua "ospp.vbs /act": moi san pham co khoi LICENSE NAME ... <Product activation successful|failed>. #>
+    param([string[]]$Output)
+    $items = New-Object System.Collections.Generic.List[object]
+    $cur = $null
+    foreach ($l in $Output) {
+        if ($l -match '^\s*LICENSE NAME:\s*(.+)$') {
+            $cur = [pscustomobject]@{ Name = $Matches[1].Trim(); Description = ''; Result = 'Unknown'; ErrorCode = '' }
+            $items.Add($cur)
+        }
+        elseif ($cur -and $l -match '^\s*LICENSE DESCRIPTION:\s*(.+)$') { $cur.Description = $Matches[1].Trim() }
+        elseif ($cur -and $l -match '<Product activation successful>') { $cur.Result = 'Success' }
+        elseif ($cur -and $l -match '<Product activation failed>') { $cur.Result = 'Failed' }
+        elseif ($cur -and $l -match 'ERROR CODE:\s*(\S+)') { $cur.ErrorCode = $Matches[1].Trim() }
+    }
     return $items.ToArray()
 }
 
@@ -345,7 +375,7 @@ function Test-OsppKmsProduct {
 }
 
 function Test-KmsHostName {
-    # Chi cho phep ten mien / IPv4 / IPv6 don gian; chan ky tu la de khong lot vao dong lenh ospp.
+    # Chi cho phep ten mien / IPv4 (khong ho tro IPv6: dau ':' bi chan); chan ky tu la de khong lot vao dong lenh ospp.
     param([string]$Name)
     return [bool]($Name -match '^[A-Za-z0-9]([A-Za-z0-9\.\-]{0,251}[A-Za-z0-9])?$')
 }
@@ -453,10 +483,11 @@ function Get-SaraCmd {
     }
     Assert-MicrosoftSigned -Path $exe
 
-    # Moi ban SaRA ngung hoat dong 90 ngay sau ngay tao file (theo tai lieu Microsoft).
-    $age = ((Get-Date) - (Get-Item -LiteralPath $exe).CreationTime).TotalDays
-    if ($age -gt $script:SaraMaxAgeDays) {
-        throw ("GetHelpCmd.exe da qua {0} ngay (>{1}) nen se khong chay. Tai ban moi tu {2}" -f [int]$age, $script:SaraMaxAgeDays, $script:SaraDownloadUrl)
+    # Moi ban SaRA ngung hoat dong 90 ngay sau ngay build (theo tai lieu Microsoft). Dung LastWriteTime (giu nguyen tu goi zip /
+    # khi copy), KHONG dung CreationTime (la luc giai nen/copy nen luon ~0). SaRA van tu tu choi khi het han -> buoc Cleanup bao loi.
+    $built = (Get-Item -LiteralPath $exe).LastWriteTime
+    if (Test-SaraExpired -BuildDate $built) {
+        throw ("GetHelpCmd.exe (ngay file {0:yyyy-MM-dd}) da qua {1} ngay nen se khong chay. Tai ban moi tu {2}" -f $built, $script:SaraMaxAgeDays, $script:SaraDownloadUrl)
     }
     return $exe
 }
@@ -584,8 +615,14 @@ function Invoke-DqmOfficeInstall {
     $setup = Get-OdtSetup -SetupExe $SetupExe -WorkFolder $WorkFolder
 
     $xmlPath = Join-Path $WorkFolder 'configuration.xml'
-    Set-Content -LiteralPath $xmlPath -Value $xml -Encoding UTF8
-    Write-DqmLog "Da tao $xmlPath"
+    if ($script:DryRun) {
+        Write-DqmLog "[DRY-RUN] configuration.xml se la (khong ghi file):"
+        foreach ($line in ($xml -split "`r?`n")) { Write-DqmLog "  $line" }
+    }
+    else {
+        Set-Content -LiteralPath $xmlPath -Value $xml -Encoding UTF8
+        Write-DqmLog "Da tao $xmlPath"
+    }
 
     $r = Invoke-NativeCommand -FilePath $setup -ArgumentList @('/configure', $xmlPath) -TimeoutSec 7200
     if ($r.DryRun) { return }
@@ -617,7 +654,19 @@ function Invoke-DqmOfficeActivate {
         $r = Invoke-NativeCommand -FilePath $cscript -ArgumentList @('//nologo', $ospp, $opt) -TimeoutSec 120
         if ($r.ExitCode -ne 0) { throw "ospp $opt that bai (exit $($r.ExitCode))." }
     }
-    $null = Invoke-NativeCommand -FilePath $cscript -ArgumentList @('//nologo', $ospp, '/act') -TimeoutSec 300
+    $act = Invoke-NativeCommand -FilePath $cscript -ArgumentList @('//nologo', $ospp, '/act') -TimeoutSec 300
+    if (-not $act.DryRun) {
+        # Khong tin trang thai LICENSED co san: phai thay chinh /act bao thanh cong cho san pham Volume.
+        if ($act.TimedOut) { throw 'ospp /act qua thoi gian cho.' }
+        $actItems = @(ConvertFrom-OsppActOutput -Output $act.Output | Where-Object { Test-OsppKmsProduct -Item $_ })
+        $actFailed = @($actItems | Where-Object { $_.Result -eq 'Failed' })
+        $actOk = @($actItems | Where-Object { $_.Result -eq 'Success' })
+        foreach ($f in $actFailed) { Write-DqmLog ("  /act that bai: {0} (ma {1})" -f $f.Name, $f.ErrorCode) 'ERROR' }
+        if ($actFailed.Count -gt 0 -or $actOk.Count -eq 0) {
+            $null = Invoke-NativeCommand -FilePath $cscript -ArgumentList @('//nologo', $ospp, '/dhistorykms') -TimeoutSec 120
+            throw "ospp /act khong kich hoat thanh cong san pham Volume nao (that bai: $($actFailed.Count), exit $($act.ExitCode)). Xem log o tren (ma loi ospp /ddescr:<ma>)."
+        }
+    }
     $st = Invoke-NativeCommand -FilePath $cscript -ArgumentList @('//nologo', $ospp, '/dstatus') -TimeoutSec 120
     if ($st.DryRun) { return }
 
@@ -671,8 +720,8 @@ function Invoke-OfficeReset {
     )
     $script:DryRun = [bool]$DryRun
     try {
-        $log = Initialize-DqmLog -Folder $LogFolder -Sink $LogSink
-        Write-DqmLog "Log: $log"
+        $log = Initialize-DqmLog -Folder $LogFolder -Sink $LogSink -NoFile:$DryRun
+        if ($log) { Write-DqmLog "Log: $log" } else { Write-DqmLog '[DRY-RUN] chi in ra, khong tao log/thu muc/file nao tren dia.' }
 
         # Chi ban Volume (LTSC hoac Visio/Project Volume) moi dung KMS; Microsoft 365 Apps kich hoat bang dang nhap.
         $needsKms = ($Suite -eq 'LTSC') -or ($AddOn.Count -gt 0)
@@ -705,7 +754,7 @@ function Invoke-OfficeReset {
         }
 
         $work = Join-Path ([IO.Path]::GetTempPath()) ('OfficeDQM_{0:yyyyMMdd_HHmmss}' -f (Get-Date))
-        New-Item -ItemType Directory -Path $work -Force | Out-Null
+        if (-not $DryRun) { New-Item -ItemType Directory -Path $work -Force | Out-Null }
 
         # Thu tu co dinh bat chap thu tu nguoi dung nhap: xoa key (can ospp con) -> SaRA -> cai -> kich hoat.
         $order = @('RemoveKeys', 'Cleanup', 'Install', 'Activate') | Where-Object { $effectiveSteps -contains $_ }
@@ -737,4 +786,4 @@ function Invoke-OfficeReset {
 }
 
 Export-ModuleMember -Function Invoke-OfficeReset, Request-DqmCancel, Test-KmsHostName, Test-KmsConnection, Test-TcpConnection, New-OdtConfigXml, `
-    Get-OdtChannel, Get-OdtDownloadUrl, Test-OsppKmsProduct, ConvertFrom-OsppStatus, ConvertFrom-SaraOutput, Get-SaraResultKind, Invoke-NativeCommand, Initialize-DqmLog, ConvertTo-QuotedArgument
+    Get-OdtChannel, Get-OdtDownloadUrl, Test-OsppKmsProduct, Test-SaraExpired, ConvertFrom-OsppActOutput, ConvertFrom-OsppStatus, ConvertFrom-SaraOutput, Get-SaraResultKind, Invoke-NativeCommand, Initialize-DqmLog, ConvertTo-QuotedArgument

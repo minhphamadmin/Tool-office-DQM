@@ -17,7 +17,7 @@ Toàn bộ quy trình chỉ gọi công cụ gốc của Microsoft. Script **kh�
 - **KMS chỉ kích hoạt bản Volume**: Visio Professional / Project Professional 2021 hoặc 2024 (`-AddOn`), hoặc Office LTSC (`-Suite LTSC`).
 - **Visio/Project Volume cài chung với Microsoft 365 Apps** theo [tài liệu Microsoft](https://learn.microsoft.com/microsoft-365-apps/deploy/install-different-office-visio-and-project-versions-on-the-same-computer): cùng 64/32-bit và **cùng kênh cập nhật** với M365 Apps (tool đặt cả khối `<Add>` về một kênh, mặc định `Current`); cần M365 Apps bản 2108+ (2021) hoặc 2408+ (2024) — kênh `Current` luôn thoả. *Chưa kiểm chứng trên máy thật (xem Nghiệm thu).*
 - `slmgr /upk` **gỡ cả key Windows** nếu không kèm Activation ID, nên mặc định tool **không** chạy nó. Chỉ chạy khi thêm `-RemoveWindowsKey`.
-- Mỗi bản `GetHelpCmd.exe` tự ngừng hoạt động **90 ngày** sau ngày tạo file. Tool luôn tải bản mới nhất từ `https://aka.ms/SaRA_EnterpriseVersionFiles`, kiểm tra chữ ký số Microsoft và tuổi file; **không** đóng gói sẵn trong repo.
+- Mỗi bản `GetHelpCmd.exe` tự ngừng hoạt động **90 ngày** sau ngày tạo file. Tool luôn tải bản mới nhất từ `https://aka.ms/SaRA_EnterpriseVersionFiles`, kiểm tra chữ ký số Microsoft và ngày sửa đổi của file (`LastWriteTime`, quá 90 ngày thì từ chối; đây là ước lượng — nếu bản hết hạn lọt qua, chính SaRA sẽ từ chối chạy và bước `Cleanup` báo lỗi); **không** đóng gói sẵn trong repo.
 - `setup.exe` của ODT cũng **không** đóng gói sẵn: tool lấy link `officedeploymenttool_*.exe` trên [trang tải Microsoft](https://www.microsoft.com/download/details.aspx?id=49117) (chỉ nhận `https://download.microsoft.com`), tải về, kiểm tra chữ ký Microsoft, giải nén (`/quiet /extract:`) rồi kiểm tra chữ ký `setup.exe`. Nếu máy không vào được trang đó, tải ODT thủ công và truyền `-SetupExe`.
 - Máy cần ra được `officecdn.microsoft.com:443` (và `download.microsoft.com:443` nếu không dùng `-SetupExe`), cùng KMS host qua TCP (mặc định cổng 1688).
 
@@ -28,9 +28,9 @@ Thứ tự thực hiện cố định, dừng ở bước đầu tiên lỗi:
 1. **RemoveKeys** — `ospp.vbs /unpkey:<5 ký tự cuối>` cho từng key đang cài + `/remhst`; `slmgr.vbs /ckms` và `/cpky`. (Chạy *trước* SaRA vì `ospp.vbs` chỉ còn khi Office còn trên máy; nếu không có Office thì bỏ qua phần Office.)
 2. **Cleanup** — `GetHelpCmd.exe -S OfficeScrubScenario -AcceptEula -OfficeVersion All`. Mã `68` (không thấy Office) coi là máy đã sạch. Mã `06` (Office đang mở) → đóng Office rồi chạy lại. Khuyến nghị khởi động lại máy sau bước này.
 3. **Install** — lấy ODT, sinh `configuration.xml` (không có `SourcePath` nên ODT tải từ CDN; có `RemoveMSI`; sản phẩm Volume kèm khoá GVLK công khai của Microsoft) rồi `setup.exe /configure`.
-4. **Activate** — chỉ khi có sản phẩm Volume: kiểm tra TCP tới KMS (không kết nối được thì **dừng**, báo lỗi, không chạy activate), `ospp.vbs /sethst:<host>` + `/setprt:<port>` + `/act`, rồi `/dstatus`; thành công khi mọi sản phẩm Volume `LICENSED` (dòng Microsoft 365 trong `/dstatus` bị bỏ qua).
+4. **Activate** — chỉ khi có sản phẩm Volume: kiểm tra TCP tới KMS (không kết nối được thì **dừng**, báo lỗi, không chạy activate), `ospp.vbs /sethst:<host>` + `/setprt:<port>` + `/act`, rồi `/dstatus`. Thành công khi **chính `/act` in `<Product activation successful>`** cho sản phẩm Volume (không có dòng nào thành công, hoặc có dòng `failed`, hoặc quá thời gian → lỗi, không tin trạng thái `LICENSED` có từ lần trước) **và** mọi sản phẩm Volume `LICENSED` trong `/dstatus` (dòng Microsoft 365 bị bỏ qua).
 
-Khi chạy nhiều bước, tool kiểm tra **ngay từ đầu** (trước khi gỡ key/Office): tham số cài đặt hợp lệ, Internet tới Microsoft (khi có `Install`) và KMS (khi có `Activate`) — để không bỏ dở máy. Bước `Install`/`Activate` kiểm tra lại ngay trước khi chạy. `-DryRun` chỉ in ra, không kết nối.
+Khi chạy nhiều bước, tool kiểm tra **ngay từ đầu** (trước khi gỡ key/Office): tham số cài đặt hợp lệ, Internet tới Microsoft (khi có `Install`) và KMS (khi có `Activate`) — để không bỏ dở máy. Bước `Install`/`Activate` kiểm tra lại ngay trước khi chạy. `-DryRun` chỉ in ra (kể cả nội dung `configuration.xml`), không kết nối mạng và **không tạo log/thư mục/file nào** trên đĩa.
 
 ## Cách chạy
 
@@ -52,7 +52,7 @@ Mở PowerShell **64-bit bằng quyền Administrator**:
 
 | Tham số | Bắt buộc | Mô tả |
 |---|---|---|
-| `-KmsHost` | khi có bước `Activate` thực chạy | Tên máy hoặc IP KMS nội bộ. **Không ghi cứng trong repo** (repo công khai). |
+| `-KmsHost` | khi có bước `Activate` thực chạy | Tên máy hoặc IPv4 KMS nội bộ (IPv6 chưa hỗ trợ). **Không ghi cứng trong repo** (repo công khai). |
 | `-KmsPort` | không | Mặc định `1688`. |
 | `-Suite` | không | `M365` (mặc định, Retail, không KMS), `LTSC` (Office LTSC Professional Plus Volume, KMS), `None` (chỉ Visio/Project). |
 | `-AddOn` | không | `Visio`, `Project` (bản Volume, KMS); chọn nhiều được. `-Suite None` bắt buộc có ít nhất một. |
@@ -67,7 +67,7 @@ Mở PowerShell **64-bit bằng quyền Administrator**:
 | `-SaraPath` | không | Thư mục/`GetHelpCmd.exe` đã tải sẵn (mặc định tải bản mới nhất). |
 | `-RemoveWindowsKey` | không | Chạy thêm `slmgr /upk` — **gỡ key Windows**. |
 | `-ShowInstallUI` | không | Hiện giao diện cài của ODT. |
-| `-DryRun` | không | Chỉ in lệnh sẽ chạy. |
+| `-DryRun` | không | Chỉ in lệnh sẽ chạy, không ghi file nào. |
 | `-LogFolder` | không | Mặc định `%ProgramData%\OfficeDQM\Logs`. |
 
 Mã thoát: `0` thành công, `1` có bước lỗi. Log đầy đủ nằm trong `-LogFolder`.
@@ -79,7 +79,7 @@ Install-Module Pester -MinimumVersion 5.5 -Scope CurrentUser
 Invoke-Pester -Path .\tests
 ```
 
-Test hiện chỉ phủ phần logic thuần (sinh XML cho từng `-Suite`/kênh/ngôn ngữ, tìm link ODT, đọc kết quả `ospp`/SaRA, quote tham số, kiểm tra tham số và kết nối). **Chưa có kiểm thử tự động trên Windows thật**: cần chạy thử trên máy/VM Windows có KMS nội bộ (xem mục dưới).
+Test phủ: sinh XML cho từng `-Suite`/kênh/ngôn ngữ, tìm link ODT, đọc kết quả `ospp`/SaRA, quote tham số, kiểm tra tham số/kết nối/chữ ký (mô phỏng), và **điều phối** (mock các bước: thứ tự, kiểm tra trước khi phá huỷ, dừng ở bước lỗi, `/act` lỗi). **Chưa có kiểm thử tự động trên Windows thật**: cần chạy thử trên máy/VM Windows có KMS nội bộ (xem mục dưới).
 
 ## Nghiệm thu trên máy thật (IT thực hiện)
 
