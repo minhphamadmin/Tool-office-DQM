@@ -586,21 +586,42 @@ Describe 'TC-11 GUI khong con Anchor o man 1; moi o man 1 lay toa do/kich thuoc 
         $c.Width | Should -Be 333
         $c.Height | Should -Be 44
     }
-    It 'moi o trong layout (<Name>) duoc GUI gan bang Set-GuiRect -Rect (bien layout).<Name>' -ForEach @(
+    It 'moi o trong layout (<Name>): DUNG MOT loi goi Set-GuiRect ghep -Control (rieng, khong trung) voi -Rect (bien layout).<Name>' -ForEach @(
         @{ Name = 'HostLabel' }, @{ Name = 'HostBox' }, @{ Name = 'PortLabel' }, @{ Name = 'PortBox' }, @{ Name = 'Hint' }, @{ Name = 'SuiteLabel' }, @{ Name = 'SuiteBox' },
         @{ Name = 'EditionLabel' }, @{ Name = 'EditionBox' }, @{ Name = 'LangLabel' }, @{ Name = 'LangBox' }, @{ Name = 'VisioCheck' }, @{ Name = 'ProjectCheck' },
         @{ Name = 'AdvancedGroup' }, @{ Name = 'AdvancedWarn' }) {
-        $hits = @($script:setRectCalls | Where-Object {
-                $rectArg = $null
+        $strip = '^(?i:script|global|local):'
+        # Cac cap (Control, Rect) cua moi loi goi Set-GuiRect: tham so dat ten, ca dang "-Control $x" lan "-Control:$x".
+        $pairs = @($script:setRectCalls | ForEach-Object {
+                $ctl = $null; $rect = $null
                 $els = @($_.CommandElements)
-                for ($i = 0; $i -lt $els.Count - 1; $i++) {
-                    if ($els[$i] -is [System.Management.Automation.Language.CommandParameterAst] -and $els[$i].ParameterName -eq 'Rect') { $rectArg = $els[$i + 1] }
+                for ($i = 0; $i -lt $els.Count; $i++) {
+                    $e = $els[$i]
+                    if ($e -isnot [System.Management.Automation.Language.CommandParameterAst]) { continue }
+                    $arg = if ($null -ne $e.Argument) { $e.Argument } elseif ($i + 1 -lt $els.Count) { $els[$i + 1] } else { $null }
+                    if ($e.ParameterName -eq 'Control') { $ctl = $arg }
+                    if ($e.ParameterName -eq 'Rect') { $rect = $arg }
                 }
-                $rectArg -is [System.Management.Automation.Language.MemberExpressionAst] -and "$($rectArg.Member)" -eq $Name -and
-                $rectArg.Expression -is [System.Management.Automation.Language.VariableExpressionAst] -and
-                (($rectArg.Expression.VariablePath.UserPath -replace '^(?i:script|global|local):', '') -in $script:layoutVars)
+                $rectName = $null
+                if ($rect -is [System.Management.Automation.Language.MemberExpressionAst] -and
+                    $rect.Expression -is [System.Management.Automation.Language.VariableExpressionAst] -and
+                    (($rect.Expression.VariablePath.UserPath -replace $strip, '') -in $script:layoutVars)) { $rectName = "$($rect.Member)" }
+                $ctlName = $null
+                if ($ctl -is [System.Management.Automation.Language.VariableExpressionAst]) { $ctlName = ($ctl.VariablePath.UserPath -replace $strip, '') }
+                [pscustomobject]@{ Rect = $rectName; Control = $ctlName }
             })
-        $hits.Count | Should -Be 1
+        $mine = @($pairs | Where-Object { $_.Rect -eq $Name })
+        $mine.Count | Should -Be 1 -Because "phai co dung 1 loi goi Set-GuiRect cho o $Name"
+        $ctlVar = $mine[0].Control
+        $ctlVar | Should -Not -BeNullOrEmpty -Because "loi goi cua $Name phai co -Control <bien>"
+        # o co san: dung control da co; o nhan/chu thich moi: mot bien rieng, khong phai control co san
+        $existing = @{ HostBox = 'TxtHost'; PortBox = 'NumPort'; SuiteBox = 'CmbSuite'; EditionBox = 'CmbEdition'; LangBox = 'CmbLang'; VisioCheck = 'ChkVisio'; ProjectCheck = 'ChkProject'; AdvancedGroup = 'GrpAdvanced' }
+        if ($existing.ContainsKey($Name)) { $ctlVar | Should -BeExactly $existing[$Name] -Because "$Name phai dat cho $($existing[$Name])" }
+        else { $ctlVar | Should -Not -BeIn @($existing.Values) -Because "$Name la o rieng, khong duoc dung chung control co san" }
+        # khong control nao xuat hien o hai loi goi (case-insensitive), va du 15 cap
+        @($pairs | Where-Object { $_.Control -eq $ctlVar }).Count | Should -Be 1 -Because "control $ctlVar bi gan o nhieu hon mot loi goi"
+        @($pairs | Where-Object { $_.Rect }).Count | Should -Be 15
+        @($pairs | Where-Object { $_.Rect } | ForEach-Object { $_.Control.ToLowerInvariant() } | Select-Object -Unique).Count | Should -Be 15
     }
     It 'o co san (TxtHost, NumPort, ChkVisio, ChkProject, GrpAdvanced, CmbSuite, CmbEdition, CmbLang) nam trong cac loi goi Set-GuiRect; khong gan lai Location/Size/Left/Top/Width/Height cho chung' {
         $joined = ($script:setRectCalls | ForEach-Object { $_.Extent.Text }) -join "`n"
