@@ -39,7 +39,8 @@ function Read-GuiConfig {
     $hostProp = $json.PSObject.Properties['KmsHost']
     if ($hostProp -and $hostProp.Value -is [string]) { $cfg.KmsHost = $hostProp.Value.Trim() }
     $portProp = $json.PSObject.Properties['KmsPort']
-    if ($portProp -and $null -ne $portProp.Value) {
+    # Chi nhan chuoi hoac so; mang/doi tuong khong duoc ep chuoi thanh so (vd [1700] -> '1700').
+    if ($portProp -and ($portProp.Value -is [string] -or $portProp.Value -is [ValueType])) {
         $n = 0
         if ([int]::TryParse([string]$portProp.Value, [ref]$n) -and $n -ge 1 -and $n -le 65535) { $cfg.KmsPort = $n }
     }
