@@ -11,10 +11,83 @@ BeforeAll {
         param($Suite = 'M365', $Edition = '2021', $AddOn = @(), $KmsHost = '', $KmsPort = 1688, $Language = 'en-us', $RemoveWindowsKey = $false)
         [pscustomobject]@{ KmsHost = $KmsHost; KmsPort = $KmsPort; Suite = $Suite; Edition = $Edition; AddOn = @($AddOn); Language = $Language; RemoveWindowsKey = $RemoveWindowsKey }
     }
-    # Lay cac dong lenh co hieu luc cua Launch.cmd: bo dong rem / :: / dong trong.
+    # Phan lenh that cua mot dong cmd: bo '@', '(' o dau dong va dieu kien 'if ...' de lo ra lenh dung sau do.
+    function Get-CmdCommandPart {
+        param([string]$Line)
+        $s = $Line.Trim()
+        for ($i = 0; $i -lt 6; $i++) {
+            $s = $s -replace '^[@(\s]+', ''
+            $n = $s -replace '(?i)^if\s+(?:not\s+)?(?:errorlevel\s+\d+|exist\s+(?:"[^"]*"|\S+)|defined\s+\S+|"[^"]*"\s*==\s*"[^"]*"|\S+\s*==\s*\S+|\S+\s+(?:equ|neq|lss|leq|gtr|geq)\s+\S+)\s*', ''
+            if ($n -eq $s) { break }
+            $s = $n
+        }
+        $s
+    }
+    # Cac dong lenh co hieu luc cua Launch.cmd: bo dong trong, rem, ::, va moi dong ma lenh that la echo/call/rem
+    # (ke ca '@echo', '(echo', 'if ... echo', 'call echo'): cac dong do chi in chuoi hoac goi lai, khong thuc thi lenh nam trong chuoi.
     function Get-EffectiveCmdLines {
         param([string]$Text)
-        @($Text -split "`r?`n" | ForEach-Object { $_.Trim() } | Where-Object { $_ -ne '' -and $_ -notmatch '^(?i:rem(\s|$))' -and $_ -notmatch '^::' })
+        @($Text -split "`r?`n" | ForEach-Object { $_.Trim() } | Where-Object {
+                if ($_ -eq '' -or $_ -match '^::') { return $false }
+                $c = Get-CmdCommandPart -Line $_
+                $c -ne '' -and $c -notmatch '^::' -and $c -notmatch '(?i)^(?:echo|call|rem)\b'
+            })
+    }
+    # Danh sach loi cua noi dung Launch.cmd (rong = dat): chi tinh dong lenh that, khong tinh rem/::/echo/call.
+    function Get-LaunchCmdProblems {
+        param([string]$Text)
+        $eff = @(Get-EffectiveCmdLines -Text $Text)
+        $cmds = @($eff | ForEach-Object { Get-CmdCommandPart -Line $_ })
+        $p = New-Object System.Collections.Generic.List[string]
+        if (@($cmds | Where-Object { $_ -match '(?i)^net\s+session\b' }).Count -eq 0) { $p.Add('thieu lenh net session (kiem tra quyen quan tri)') }
+        $uac = @($cmds | Where-Object { $_ -match '(?i)^"?(?:%SystemRoot%\\System32\\WindowsPowerShell\\v1\.0\\)?powershell(?:\.exe)?"?\s' -and $_ -match '(?i)\bStart-Process\b' -and $_ -match '(?i)-Verb\s+RunAs\b' -and $_ -match '%~f0' })
+        if ($uac.Count -eq 0) { $p.Add('thieu dong powershell ... Start-Process ... -Verb RunAs ... %~f0 (xin UAC)') }
+        if (@($eff | Where-Object { $_ -match '(?i)^if\s+exist\s+"%SystemRoot%\\Sysnative\\WindowsPowerShell\\v1\.0\\powershell\.exe"\s+set\s+"?PS=' }).Count -eq 0) { $p.Add('thieu dong if exist Sysnative set PS=') }
+        if (@($eff | Where-Object { $_ -match '(?i)^set\s+"?PS=%SystemRoot%\\System32\\WindowsPowerShell\\v1\.0\\powershell\.exe' }).Count -eq 0) { $p.Add('thieu dong set PS=...System32...') }
+        $run = @($cmds | Where-Object { $_ -match '(?i)^"%PS%"' })
+        if ($run.Count -ne 1) { $p.Add("can dung 1 dong lenh bat dau bang `"%PS%`", dang co $($run.Count)") }
+        else {
+            if ($run[0] -notmatch '(?i)\s-NoProfile\b') { $p.Add('dong "%PS%" thieu -NoProfile') }
+            if ($run[0] -notmatch '(?i)\s-STA\b') { $p.Add('dong "%PS%" thieu -STA') }
+            if ($run[0] -notmatch '(?i)-ExecutionPolicy\s+Bypass\b') { $p.Add('dong "%PS%" thieu -ExecutionPolicy Bypass') }
+            if ($run[0] -notmatch '(?i)-File\s+"%~dp0Gui\\OfficeDQM-Gui\.ps1"') { $p.Add('dong "%PS%" thieu -File "%~dp0Gui\OfficeDQM-Gui.ps1"') }
+        }
+        @($p)
+    }
+    # Kiem tra tinh (AST) cach GUI dung job nen: moi lan goi Receive-GuiJobResult phai co Close-GuiJob phia sau, cung khoi lenh
+    # (ham/scriptblock). Chu thich, chuoi, goi sai thu tu hay sai khoi lenh khong tinh. Tra ve danh sach loi (rong = dat).
+    function Get-GuiJobWiringProblems {
+        param([string]$Text)
+        $errs = $null; $tok = $null
+        $ast = [System.Management.Automation.Language.Parser]::ParseInput($Text, [ref]$tok, [ref]$errs)
+        $p = New-Object System.Collections.Generic.List[string]
+        if (@($errs).Count -gt 0) { $p.Add('khong parse duoc'); return @($p) }
+        $cmds = @($ast.FindAll({ param($n) $n -is [System.Management.Automation.Language.CommandAst] }, $true))
+        $recv = @($cmds | Where-Object { $_.GetCommandName() -eq 'Receive-GuiJobResult' })
+        $close = @($cmds | Where-Object { $_.GetCommandName() -eq 'Close-GuiJob' })
+        if ($recv.Count -eq 0) { $p.Add('GUI khong goi Receive-GuiJobResult') }
+        if ($close.Count -eq 0) { $p.Add('GUI khong goi Close-GuiJob') }
+        $scopeOf = {
+            param($n)
+            $x = $n.Parent
+            while ($null -ne $x -and $x -isnot [System.Management.Automation.Language.ScriptBlockAst]) { $x = $x.Parent }
+            $x
+        }
+        foreach ($r in $recv) {
+            $rs = & $scopeOf $r
+            $after = @($close | Where-Object { $_.Extent.StartOffset -gt $r.Extent.StartOffset -and [object]::ReferenceEquals((& $scopeOf $_), $rs) })
+            if ($after.Count -eq 0) { $p.Add("Receive-GuiJobResult o dong $($r.Extent.StartLineNumber) khong co Close-GuiJob phia sau trong cung khoi lenh") }
+        }
+        @($p)
+    }
+    # Da Dispose chua? Sau Dispose, PowerShell nem ObjectDisposedException khi them lenh; truoc do thi khong.
+    function Test-PowerShellDisposed {
+        param($PowerShell)
+        try { $null = $PowerShell.AddScript('0'); $PowerShell.Commands.Clear(); return $false }
+        catch {
+            for ($e = $_.Exception; $null -ne $e; $e = $e.InnerException) { if ($e -is [System.ObjectDisposedException]) { return $true } }
+            throw
+        }
     }
     # Tim ten host noi bo (hau to noi bo) va IPv4 trong mot chuoi; tra ve danh sach khop.
     function Find-InternalHostRefs {
@@ -355,7 +428,25 @@ Describe 'TC-9 chay nen khong treo UI' {
         $r.Result.LogFile | Should -Be 'C:\fake\OfficeDQM_test.log'
         $r.ErrorMessage | Should -BeNullOrEmpty
     }
-    It 'Close-GuiJob giai phong runspace sau thanh cong, loi chuan bi va huy; goi lan hai khong loi' -ForEach @(
+    It 'bo do Dispose PowerShell phan biet duoc truoc/sau Dispose, va Close chi dong runspace thi van bi bat (fixture)' {
+        $rs = [runspacefactory]::CreateRunspace(); $rs.Open()
+        $ps = [powershell]::Create(); $ps.Runspace = $rs
+        $null = $ps.AddScript('1').Invoke()
+        Test-PowerShellDisposed -PowerShell $ps | Should -BeFalse
+        $rs.Close()   # kieu Close-GuiJob loi: chi dong runspace
+        Test-PowerShellDisposed -PowerShell $ps | Should -BeFalse
+        $ps.Dispose()
+        Test-PowerShellDisposed -PowerShell $ps | Should -BeTrue
+    }
+    It 'Receive-GuiJobResult khong tu dong: runspace chua Closed va PowerShell chua Dispose sau Receive' {
+        $job = Start-GuiResetJob -CoreModulePath $script:FakeCore -Parameters @{ Steps = @('RemoveKeys') }
+        (Wait-Until { Test-GuiJobCompleted -Job $job }) | Should -BeTrue
+        $null = Receive-GuiJobResult -Job $job
+        $job.Runspace.RunspaceStateInfo.State | Should -Not -Be 'Closed'
+        Test-PowerShellDisposed -PowerShell $job.PowerShell | Should -BeFalse
+        Close-GuiJob -Job $job
+    }
+    It 'Close-GuiJob (<Name>): dong runspace VA Dispose PowerShell; goi lan hai khong loi' -ForEach @(
         @{ Name = 'thanh cong'; Params = @{ Steps = @('RemoveKeys') }; Cancel = $false }
         @{ Name = 'loi chuan bi'; Params = @{ FailPrepare = $true }; Cancel = $false }
         @{ Name = 'huy'; Params = @{ Steps = @('RemoveKeys', 'Cleanup'); StepMs = 500 }; Cancel = $true }) {
@@ -364,14 +455,17 @@ Describe 'TC-9 chay nen khong treo UI' {
         (Wait-Until { Test-GuiJobCompleted -Job $job }) | Should -BeTrue
         $null = Receive-GuiJobResult -Job $job
         $job.Runspace.RunspaceStateInfo.State | Should -Not -Be 'Closed'
+        Test-PowerShellDisposed -PowerShell $job.PowerShell | Should -BeFalse
         Close-GuiJob -Job $job
         $job.Runspace.RunspaceStateInfo.State | Should -Be 'Closed'
+        Test-PowerShellDisposed -PowerShell $job.PowerShell | Should -BeTrue
         { Close-GuiJob -Job $job } | Should -Not -Throw
     }
     It 'Close-GuiJob khi job con chay: nem loi "chua xong", khong dong runspace' {
         $job = Start-GuiResetJob -CoreModulePath $script:FakeCore -Parameters @{ Steps = @('RemoveKeys', 'Cleanup'); StepMs = 500 }
         { Close-GuiJob -Job $job } | Should -Throw -ExpectedMessage '*chưa xong*'
         $job.Runspace.RunspaceStateInfo.State | Should -Not -Be 'Closed'
+        $job.PowerShell.InvocationStateInfo.State | Should -Be 'Running'   # Dispose se dung job dang chay
         Request-GuiJobCancel -Job $job
         (Wait-Until { Test-GuiJobCompleted -Job $job }) | Should -BeTrue
         $null = Receive-GuiJobResult -Job $job
@@ -383,6 +477,42 @@ Describe 'TC-9 chay nen khong treo UI' {
         $r = Receive-GuiJobResult -Job $job
         $r.Result | Should -BeNullOrEmpty
         $r.ErrorMessage | Should -Match 'aka\.ms'
+    }
+    Context 'GUI goi Receive-GuiJobResult roi Close-GuiJob (kiem tinh bang AST)' {
+        BeforeAll {
+            $script:wireGood = @'
+function Complete-Job { param($Job)
+    $r = Receive-GuiJobResult -Job $Job
+    Close-GuiJob -Job $Job
+    $r
+}
+$timer.Add_Tick({
+    if (Test-GuiJobCompleted -Job $script:job) {
+        $res = Receive-GuiJobResult -Job $script:job
+        try { Show-Result $res } finally { Close-GuiJob -Job $script:job }
+    }
+})
+'@
+        }
+        It 'GUI that (Gui/OfficeDQM-Gui.ps1): moi Receive co Close phia sau trong cung khoi lenh' {
+            $f = Join-Path $script:GuiDir 'OfficeDQM-Gui.ps1'
+            Test-Path -LiteralPath $f | Should -BeTrue
+            @(Get-GuiJobWiringProblems -Text (Get-Content -LiteralPath $f -Raw)) | Should -BeNullOrEmpty
+        }
+        It 'bo kiem nhan mau dung (fixture)' {
+            @(Get-GuiJobWiringProblems -Text $script:wireGood) | Should -BeNullOrEmpty
+        }
+        It 'bo kiem bat cac cach noi sai (fixture): <Name>' -ForEach @(
+            @{ Name = 'thieu Close'; Text = "`$r = Receive-GuiJobResult -Job `$j`nShow `$r" }
+            @{ Name = 'Close truoc Receive'; Text = "Close-GuiJob -Job `$j`n`$r = Receive-GuiJobResult -Job `$j" }
+            @{ Name = 'Close nam trong chu thich'; Text = "`$r = Receive-GuiJobResult -Job `$j`n# Close-GuiJob -Job `$j" }
+            @{ Name = 'Close chi la chuoi'; Text = "`$r = Receive-GuiJobResult -Job `$j`nWrite-Host 'Close-GuiJob -Job `$j'" }
+            @{ Name = 'Close o ham khac'; Text = "function A { `$r = Receive-GuiJobResult -Job `$j }`nfunction B { Close-GuiJob -Job `$j }" }
+            @{ Name = 'Close trong scriptblock con'; Text = "`$r = Receive-GuiJobResult -Job `$j`n& { Close-GuiJob -Job `$j }" }
+            @{ Name = 'hai lan Receive, chi co Close cho lan dau'; Text = "function A { Receive-GuiJobResult -Job `$j; Close-GuiJob -Job `$j }`nfunction B { Receive-GuiJobResult -Job `$j }" }
+            @{ Name = 'khong co Receive'; Text = "Close-GuiJob -Job `$j" }) {
+            @(Get-GuiJobWiringProblems -Text $Text).Count | Should -BeGreaterThan 0
+        }
     }
 }
 
@@ -507,6 +637,17 @@ Describe 'TC-14 tep GUI hop le, khong ne AV' {
     BeforeAll {
         $script:guiFiles = @((Join-Path $script:GuiDir 'OfficeDQM-Gui.ps1'), $script:LogicPath)
         $script:launch = Join-Path $script:Root 'Launch.cmd'
+        $script:goodLaunch = @(
+            '@echo off'
+            'net session >nul 2>&1'
+            'if %errorlevel% neq 0 ('
+            '    powershell -NoProfile -Command "Start-Process -FilePath ''%~f0'' -Verb RunAs"'
+            '    exit /b'
+            ')'
+            'set "PS=%SystemRoot%\System32\WindowsPowerShell\v1.0\powershell.exe"'
+            'if exist "%SystemRoot%\Sysnative\WindowsPowerShell\v1.0\powershell.exe" set "PS=%SystemRoot%\Sysnative\WindowsPowerShell\v1.0\powershell.exe"'
+            '"%PS%" -NoProfile -STA -ExecutionPolicy Bypass -File "%~dp0Gui\OfficeDQM-Gui.ps1"')
+    
     }
     It 'parse khong loi: <_>' -ForEach @('OfficeDQM-Gui.ps1', 'OfficeDQM.GuiLogic.psm1') {
         $f = Join-Path $script:GuiDir $_
@@ -533,26 +674,50 @@ Describe 'TC-14 tep GUI hop le, khong ne AV' {
         $bytes = [IO.File]::ReadAllBytes($script:launch)
         @($bytes | Where-Object { $_ -gt 127 }).Count | Should -Be 0
     }
-    It 'bo loc dong co hieu luc khong bi lua boi dong chu thich (fixture)' {
-        $fx = @('@echo off', 'rem Start-Process -Verb RunAs', ':: Sysnative -STA', '  REM -ExecutionPolicy Bypass', 'echo hi') -join "`r`n"
-        $eff = Get-EffectiveCmdLines -Text $fx
-        ($eff -join '|') | Should -Be '@echo off|echo hi'
+    It 'bo loc dong co hieu luc bo rem, ::, echo, call (ke ca @echo, (echo, if ... echo, call echo) va giu lenh that (fixture)' {
+        $fx = @(
+            '@echo off', 'rem Start-Process -Verb RunAs', ':: Sysnative -STA', '  REM -ExecutionPolicy Bypass', 'echo net session',
+            '@echo net session', 'ECHO. Start-Process -Verb RunAs %~f0', '(echo net session)', 'if errorlevel 1 echo Start-Process -Verb RunAs %~f0',
+            'call echo "%PS%" -NoProfile -STA -ExecutionPolicy Bypass -File "%~dp0Gui\OfficeDQM-Gui.ps1"', '@call "%~dp0x.cmd" -Verb RunAs', 'if not exist "%TEMP%\x" echo no',
+            'net session >nul 2>&1', 'if exist "C:\a" set "A=1"', '"%PS%" -STA') -join "`r`n"
+        $eff = @(Get-EffectiveCmdLines -Text $fx)
+        ($eff -join '|') | Should -Be 'net session >nul 2>&1|if exist "C:\a" set "A=1"|"%PS%" -STA'
     }
-    It 'Launch.cmd: cac dong LENH co hieu luc (khong tinh rem/::) co UAC RunAs, chon Sysnative, goi dung PowerShell -STA -ExecutionPolicy Bypass -File' {
-        $eff = Get-EffectiveCmdLines -Text (Get-Content -LiteralPath $script:launch -Raw)
-        # (1) kiem tra quyen quan tri roi tu nang quyen bang Start-Process -Verb RunAs
-        @($eff | Where-Object { $_ -match '(?i)^net\s+session\b' }).Count | Should -BeGreaterThan 0
-        @($eff | Where-Object { $_ -match '(?i)Start-Process\b.*-Verb\s+RunAs' -and $_ -match '%~f0' }).Count | Should -BeGreaterThan 0
-        # (2) chon PowerShell 64-bit qua Sysnative khi ton tai, mac dinh System32
-        @($eff | Where-Object { $_ -match '(?i)^if\s+exist\s+"%SystemRoot%\\Sysnative\\WindowsPowerShell\\v1\.0\\powershell\.exe"\s+set\s+"?PS=' }).Count | Should -BeGreaterThan 0
-        @($eff | Where-Object { $_ -match '(?i)^set\s+"?PS=%SystemRoot%\\System32\\WindowsPowerShell\\v1\.0\\powershell\.exe' }).Count | Should -BeGreaterThan 0
-        # (3) lenh chay GUI: dung bien PS, cung mot dong co du -NoProfile -STA -ExecutionPolicy Bypass -File "%~dp0Gui\OfficeDQM-Gui.ps1"
-        $run = @($eff | Where-Object { $_ -match '(?i)^"%PS%"' })
-        $run.Count | Should -Be 1
-        $run[0] | Should -Match '(?i)\s-NoProfile\b'
-        $run[0] | Should -Match '(?i)\s-STA\b'
-        $run[0] | Should -Match '(?i)-ExecutionPolicy\s+Bypass\b'
-        $run[0] | Should -Match '(?i)-File\s+"%~dp0Gui\\OfficeDQM-Gui\.ps1"'
+    It 'fixture: launcher dung chuan khong co loi (de bo kiem khong luon do)' {
+        @(Get-LaunchCmdProblems -Text ($script:goodLaunch -join "`r`n")) | Should -BeNullOrEmpty
+    }
+    It 'fixture: launcher chi in chuoi bang echo (khong thuc su xin UAC/chon Sysnative/chay GUI) bi bat do' {
+        $fx = @(
+            '@echo off'
+            'echo net session'
+            'echo powershell Start-Process "%~f0" -Verb RunAs'
+            'echo set "PS=%SystemRoot%\System32\WindowsPowerShell\v1.0\powershell.exe"'
+            'echo if exist "%SystemRoot%\Sysnative\WindowsPowerShell\v1.0\powershell.exe" set "PS=x"'
+            'echo "%PS%" -NoProfile -STA -ExecutionPolicy Bypass -File "%~dp0Gui\OfficeDQM-Gui.ps1"') -join "`r`n"
+        $problems = @(Get-LaunchCmdProblems -Text $fx)
+        $problems.Count | Should -BeGreaterOrEqual 5
+        ($problems -join '|') | Should -Match 'net session'
+        ($problems -join '|') | Should -Match 'RunAs'
+        ($problems -join '|') | Should -Match 'Sysnative'
+        ($problems -join '|') | Should -Match '"%PS%"'
+    }
+    It 'fixture: bien dong lenh that quan trong thanh echo/call/rem/:: thi bi bat do (dong <Index>, tien to <Prefix>)' -ForEach @(
+        foreach ($idx in 1, 3, 6, 7, 8) { foreach ($pre in 'echo ', '@echo ', 'call echo ', 'rem ', ':: ', 'if 1==1 echo ') { @{ Index = $idx; Prefix = $pre } } }) {
+        $lines = @($script:goodLaunch)
+        $lines[$Index] = "$Prefix$($lines[$Index].Trim())"
+        @(Get-LaunchCmdProblems -Text ($lines -join "`r`n")).Count | Should -BeGreaterThan 0
+    }
+    It 'fixture: UAC chi dung lenh ngoai powershell hoac thieu %~f0 / -Verb RunAs thi bi bat do' {
+        $a = @($script:goodLaunch); $a[3] = '    cmd /c Start-Process -FilePath ''%~f0'' -Verb RunAs'
+        @(Get-LaunchCmdProblems -Text ($a -join "`r`n")).Count | Should -BeGreaterThan 0
+        $b = @($script:goodLaunch); $b[3] = '    powershell -NoProfile -Command "Start-Process -FilePath ''%~f0''"'
+        @(Get-LaunchCmdProblems -Text ($b -join "`r`n")).Count | Should -BeGreaterThan 0
+        $c = @($script:goodLaunch); $c[3] = '    powershell -NoProfile -Command "Start-Process -FilePath ''x.exe'' -Verb RunAs"'
+        @(Get-LaunchCmdProblems -Text ($c -join "`r`n")).Count | Should -BeGreaterThan 0
+    }
+    It 'Launch.cmd that: cac dong LENH co hieu luc (khong tinh rem/::/echo/call) co net session, UAC RunAs, chon Sysnative, goi dung PowerShell -STA -ExecutionPolicy Bypass -File' {
+        Test-Path -LiteralPath $script:launch | Should -BeTrue
+        @(Get-LaunchCmdProblems -Text (Get-Content -LiteralPath $script:launch -Raw)) | Should -BeNullOrEmpty
     }
     It 'Launch.cmd: khong an cua so, khong lenh ma hoa' {
         Test-Path -LiteralPath $script:launch | Should -BeTrue
