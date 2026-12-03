@@ -34,6 +34,7 @@ $script:Settings = New-GuiSettings -Config (Read-GuiConfig)
 $script:Job = $null
 $script:Timer = $null
 $script:TickBusy = $false
+$script:TickErrorShown = $false
 $script:Progress = $null
 $script:RunMessages = New-Object System.Collections.Generic.List[string]
 $script:RunSteps = @()
@@ -281,10 +282,12 @@ function Get-SettingsFromControls {
 #region Chay quy trinh
 
 function Complete-Job {
-    # Lay ket qua roi giai phong job nen (Receive -> Close moi lan job ket thuc).
-    $received = Receive-GuiJobResult -Job $script:Job
-    Close-GuiJob -Job $script:Job
-    $script:Job = $null
+    # Lay ket qua roi giai phong job nen (Receive -> Close moi lan job ket thuc, ke ca khi Receive loi).
+    try { $received = Receive-GuiJobResult -Job $script:Job }
+    finally {
+        Close-GuiJob -Job $script:Job
+        $script:Job = $null
+    }
     $received
 }
 
@@ -394,19 +397,39 @@ function Complete-Run {
     Show-Result $model
 }
 
+function Show-TickError {
+    # Chi hien mot lan moi lan chay, de loi lap lai moi 200 ms khong tao hang loat hop thoai.
+    param($ErrorRecord)
+    if ($script:TickErrorShown) { return }
+    $script:TickErrorShown = $true
+    $null = Show-Msg -Text ("Lỗi khi theo dõi tiến trình: " + $ErrorRecord.Exception.Message) -Icon 'Error'
+}
+
 function Invoke-GuiTick {
     if ($script:TickBusy -or -not $script:Job) { return }
     $script:TickBusy = $true
     try {
-        foreach ($m in @(Get-GuiJobMessages -Job $script:Job)) { Add-LogLine $m }
-        $done = Test-GuiJobCompleted -Job $script:Job
-        if ($done) { foreach ($m in @(Get-GuiJobMessages -Job $script:Job)) { Add-LogLine $m } }
-        Update-ProgressUi
+        $done = $false
+        try {
+            foreach ($m in @(Get-GuiJobMessages -Job $script:Job)) { Add-LogLine $m }
+            $done = Test-GuiJobCompleted -Job $script:Job
+            if ($done) { foreach ($m in @(Get-GuiJobMessages -Job $script:Job)) { Add-LogLine $m } }
+            Update-ProgressUi
+        }
+        catch {
+            # Loi giao dien (log/thanh tien trinh) khong duoc bo roi job: van hoi job da xong chua de don dep.
+            Show-TickError $_
+            $done = Test-GuiJobCompleted -Job $script:Job
+        }
         if ($done) { Complete-Run }
     }
     catch {
-        Stop-RunTimer
-        $null = Show-Msg -Text ("Lỗi khi theo dõi tiến trình: " + $_.Exception.Message) -Icon 'Error'
+        Show-TickError $_
+        # Job con song thi Timer van chay de tiep tuc theo doi; job da duoc don thi dung Timer va cho ve man hinh dau.
+        if (-not $script:Job) {
+            Stop-RunTimer
+            Show-Screen 1
+        }
     }
     finally { $script:TickBusy = $false }
 }
@@ -421,6 +444,7 @@ function Start-Run {
     }
     $plan = @(Get-GuiStepPlan -Settings $script:Settings -FromStep $FromStep)
     $runSteps = @($plan | Where-Object { $_.Enabled -and $Steps -contains $_.Id } | ForEach-Object { $_.Id })
+    $script:TickErrorShown = $false
     $script:RunSteps = $runSteps
     $script:RunDryRun = $DryRun
     $script:RunMessages = New-Object System.Collections.Generic.List[string]

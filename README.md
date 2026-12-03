@@ -103,6 +103,7 @@ Test phủ: sinh XML cho từng `-Suite`/kênh/ngôn ngữ, tìm link ODT, đọ
 ### Nghiệm thu GUI (TC-16, kiểm tay trên máy Windows có Internet + KMS)
 
 a. Bấm `Launch.cmd` → hiện UAC → cửa sổ mở bằng PowerShell 64-bit, tiếng Việt hiển thị đúng dấu.
+   Thử thêm với thư mục cài có dấu nháy đơn trong tên (vd `C:\Users\O'Brien\OfficeDQM`): UAC vẫn hiện. Thư mục có ký tự `$` hoặc dấu huyền (`` ` ``) trong đường dẫn chưa được hỗ trợ ở bước xin UAC; đặt công cụ ở thư mục khác hoặc bấm chuột phải → Run as administrator.
 b. 4 màn hình chuyển được, [Quay lại] giữ dữ liệu.
 c. [Chạy thử] in lệnh, không tạo file.
 d. Chạy thật: cửa sổ vẫn kéo/thu nhỏ được khi SaRA/ODT chạy, log cuộn, thời gian trôi.
