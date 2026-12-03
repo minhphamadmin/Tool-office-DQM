@@ -97,19 +97,61 @@ function Test-IsAdministrator {
     return ([Security.Principal.WindowsPrincipal]$id).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
 }
 
+function Get-DnValues {
+    <# Tach Subject dang X.500 DN thanh cac cap (key, value) theo dung cu phap RDN: dau phay/cham phay/cong ngan cach, gia tri co the nam trong ngoac kep ("" = dau ngoac kep) hoac thoat bang \. Khong dung regex quet chuoi nen ',O=' nam trong gia tri OU/CN khong bi nhan nham. Subject sai cu phap -> mang rong (tu choi). #>
+    param([Parameter(Mandatory)][AllowEmptyString()][string]$Subject)
+    $pairs = New-Object System.Collections.Generic.List[object]
+    $n = $Subject.Length; $i = 0
+    while ($i -lt $n) {
+        $key = New-Object System.Text.StringBuilder
+        while ($i -lt $n -and $Subject[$i] -ne '=') {
+            if ($Subject[$i] -in ',', ';', '+') { return @() }
+            [void]$key.Append($Subject[$i]); $i++
+        }
+        if ($i -ge $n) { return @() }
+        $i++
+        while ($i -lt $n -and $Subject[$i] -eq ' ') { $i++ }
+        $val = New-Object System.Text.StringBuilder
+        if ($i -lt $n -and $Subject[$i] -eq '"') {
+            $i++; $closed = $false
+            while ($i -lt $n) {
+                if ($Subject[$i] -eq '"') {
+                    if (($i + 1) -lt $n -and $Subject[$i + 1] -eq '"') { [void]$val.Append('"'); $i += 2; continue }
+                    $closed = $true; $i++; break
+                }
+                [void]$val.Append($Subject[$i]); $i++
+            }
+            if (-not $closed) { return @() }
+            while ($i -lt $n -and $Subject[$i] -eq ' ') { $i++ }
+            if ($i -lt $n -and $Subject[$i] -notin ',', ';', '+') { return @() }
+            $value = $val.ToString()
+        }
+        else {
+            while ($i -lt $n -and $Subject[$i] -notin ',', ';', '+') {
+                if ($Subject[$i] -eq '\' -and ($i + 1) -lt $n) { $i++ }
+                [void]$val.Append($Subject[$i]); $i++
+            }
+            $value = $val.ToString().Trim()
+        }
+        $i++
+        $pairs.Add([pscustomobject]@{ Key = $key.ToString().Trim(); Value = $value })
+    }
+    return $pairs.ToArray()
+}
+
 function Get-DnValue {
-    <# Lay gia tri cua mot thuoc tinh (O, CN...) trong Subject dang X.500 DN; ho tro gia tri co ngoac kep. $null neu khong co. #>
+    <# Lay gia tri dau tien cua thuoc tinh (O, CN...) trong Subject dang X.500 DN. $null neu khong co. #>
     param([Parameter(Mandatory)][AllowEmptyString()][string]$Subject, [Parameter(Mandatory)][string]$Key)
-    $m = [regex]::Match($Subject, '(?:^|,)\s*' + [regex]::Escape($Key) + '\s*=\s*(?:"((?:[^"]|"")*)"|([^,]*))', 'IgnoreCase')
-    if (-not $m.Success) { return $null }
-    if ($m.Groups[1].Success) { return $m.Groups[1].Value.Replace('""', '"').Trim() }
-    return $m.Groups[2].Value.Trim()
+    $hit = @(Get-DnValues -Subject $Subject | Where-Object { $_.Key -ieq $Key })
+    if ($hit.Count -eq 0) { return $null }
+    return $hit[0].Value
 }
 
 function Test-MicrosoftPublisher {
-    <# Chi dung neu thuoc tinh O (Organization) cua nguoi ky la CHINH XAC 'Microsoft Corporation' (khong khop mot phan). #>
+    <# Chi dung neu Subject co DUNG MOT thuoc tinh O (Organization) o cap RDN cao nhat va gia tri la CHINH XAC 'Microsoft Corporation' (khong khop mot phan, khong co O thu hai). #>
     param([Parameter(Mandatory)][AllowEmptyString()][string]$Subject)
-    return ((Get-DnValue -Subject $Subject -Key 'O') -ceq 'Microsoft Corporation')
+    $o = @(Get-DnValues -Subject $Subject | Where-Object { $_.Key -ieq 'O' })
+    return ($o.Count -eq 1 -and $o[0].Value -ceq 'Microsoft Corporation')
 }
 
 function Assert-MicrosoftSigned {
@@ -430,8 +472,9 @@ function Test-KmsConnection {
 
 function Assert-DqmInternet {
     # Cai Office tai thang tu Microsoft CDN nen phai co Internet; dung som (nem loi) neu khong toi duoc. DryRun chi in ra.
-    param([switch]$NeedOdtDownload, [switch]$NeedSaraDownload)
-    $hosts = @($script:OfficeCdnHost)
+    param([switch]$NeedOfficeCdn, [switch]$NeedOdtDownload, [switch]$NeedSaraDownload)
+    $hosts = @()
+    if ($NeedOfficeCdn) { $hosts += $script:OfficeCdnHost }
     if ($NeedOdtDownload) { $hosts += $script:OdtPageHost; $hosts += $script:OdtHost }
     if ($NeedSaraDownload) { $hosts += $script:SaraShortHost; $hosts += $script:OdtHost }
     $hosts = @($hosts | Select-Object -Unique)
@@ -632,10 +675,11 @@ function Invoke-DqmOfficeInstall {
     if ($Version) { $xmlParams.Version = $Version }
     $xml = New-OdtConfigXml @xmlParams
 
-    # ResolvedSetup: da tai + kiem tra chu ky o buoc chuan bi (truoc cac buoc pha huy). Goi truc tiep thi tu kiem tra lai Internet va tu lay.
-    if ($ResolvedSetup) { $setup = $ResolvedSetup }
+    # ResolvedSetup: da tai + kiem tra chu ky o buoc chuan bi (truoc cac buoc pha huy). Goi truc tiep thi tu lay them.
+    # Du da co ResolvedSetup van kiem tra lai CDN ngay truoc khi chay ODT (may co the mat mang trong luc pha huy/SaRA).
+    if ($ResolvedSetup) { Assert-DqmInternet -NeedOfficeCdn; $setup = $ResolvedSetup }
     else {
-        Assert-DqmInternet -NeedOdtDownload:(-not $SetupExe)
+        Assert-DqmInternet -NeedOfficeCdn -NeedOdtDownload:(-not $SetupExe)
         $setup = Get-OdtSetup -SetupExe $SetupExe -WorkFolder $WorkFolder
     }
 
@@ -776,7 +820,7 @@ function Invoke-OfficeReset {
         $needOdt = ($effectiveSteps -contains 'Install') -and -not $SetupExe
         # Kiem tra som (KMS + moi host Microsoft se tai tu do), truoc cac buoc pha huy, de khong bo do may neu khong toi duoc.
         if ($effectiveSteps -contains 'Activate' -and $effectiveSteps.Count -gt 1) { Assert-DqmKmsReachable -KmsHost $KmsHost -KmsPort $KmsPort }
-        if ($effectiveSteps -contains 'Install' -or $needSara) { Assert-DqmInternet -NeedOdtDownload:$needOdt -NeedSaraDownload:$needSara }
+        if ($effectiveSteps -contains 'Install' -or $needSara) { Assert-DqmInternet -NeedOfficeCdn:($effectiveSteps -contains 'Install') -NeedOdtDownload:$needOdt -NeedSaraDownload:$needSara }
 
         $work = Join-Path ([IO.Path]::GetTempPath()) ('OfficeDQM_{0:yyyyMMdd_HHmmss}' -f (Get-Date))
         if (-not $DryRun) { New-Item -ItemType Directory -Path $work -Force | Out-Null }

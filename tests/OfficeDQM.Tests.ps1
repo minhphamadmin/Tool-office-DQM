@@ -358,7 +358,7 @@ Describe 'Invoke-OfficeReset dieu phoi (mock cac buoc)' {
             Mock Test-IsAdministrator { $true }
             Mock Assert-DqmKmsReachable { $script:testCalls.Add('Preflight-KMS') }
             Mock Assert-DqmInternet {
-                $script:testCalls.Add('Preflight-Internet'); $script:lastInternet = @{ Odt = [bool]$NeedOdtDownload; Sara = [bool]$NeedSaraDownload }
+                $script:testCalls.Add('Preflight-Internet'); $script:lastInternet = @{ Cdn = [bool]$NeedOfficeCdn; Odt = [bool]$NeedOdtDownload; Sara = [bool]$NeedSaraDownload }
             }
             Mock Get-SaraCmd { $script:testCalls.Add('Prep-SaRA'); 'GetHelpCmd.exe' }
             Mock Get-OdtSetup { $script:testCalls.Add('Prep-ODT'); 'setup.exe' }
@@ -404,6 +404,14 @@ Describe 'Invoke-OfficeReset dieu phoi (mock cac buoc)' {
         $f = Join-Path $TestDrive 'x.exe'; Set-Content -LiteralPath $f -Value 'x'
         $null = Invoke-OfficeReset -SetupExe $f -SaraPath $f -LogFolder $TestDrive
         InModuleScope OfficeDQM { $script:lastInternet.Odt | Should -BeFalse; $script:lastInternet.Sara | Should -BeFalse }
+    }
+    It 'chi Cleanup (khong Install): preflight khong doi officecdn, chi host tai SaRA' {
+        $null = Invoke-OfficeReset -Steps Cleanup -LogFolder $TestDrive
+        InModuleScope OfficeDQM { $script:lastInternet.Cdn | Should -BeFalse; $script:lastInternet.Sara | Should -BeTrue; $script:lastInternet.Odt | Should -BeFalse }
+    }
+    It 'co Install: preflight doi officecdn' {
+        $null = Invoke-OfficeReset -Steps Install -LogFolder $TestDrive
+        InModuleScope OfficeDQM { $script:lastInternet.Cdn | Should -BeTrue }
     }
     It 'dung o buoc loi dau tien: Cleanup loi thi Install/Activate khong chay, Success = false' {
         InModuleScope OfficeDQM { Mock Invoke-DqmOfficeCleanup { throw 'SaRA loi' } }
@@ -538,7 +546,8 @@ Describe 'Test-MicrosoftPublisher / Get-DnValue' {
     It 'chap nhan dung O=Microsoft Corporation (ke ca O co ngoac kep, thu tu khac)' -ForEach @(
         'CN=Microsoft Corporation, O=Microsoft Corporation, L=Redmond, S=Washington, C=US',
         'O="Microsoft Corporation", CN=Microsoft Corporation',
-        'CN=Microsoft Windows, O=Microsoft Corporation'
+        'CN=Microsoft Windows, O=Microsoft Corporation',
+        'CN=Microsoft Code Signing, OU="Dev, Test", O=Microsoft Corporation, C=US'
     ) {
         Test-MicrosoftPublisher -Subject $_ | Should -BeTrue
     }
@@ -549,12 +558,24 @@ Describe 'Test-MicrosoftPublisher / Get-DnValue' {
         'CN=O=Microsoft Corporation, O=Evil Ltd',
         'CN=Microsoft Corporation',
         'O=microsoft corporation',
+        'CN=Evil, OU="x,O=Microsoft Corporation,y", O=Evil Ltd, C=US',
+        'CN="Evil,O=Microsoft Corporation,", O=Evil Ltd',
+        'CN=Evil\, O=Microsoft Corporation',
+        'CN=Evil, O=Microsoft Corporation, O=Evil Ltd',
+        'O=Evil Ltd, O=Microsoft Corporation',
+        'CN=Evil, O="Microsoft Corporation',
+        'O=Microsoft Corporation, garbage',
         ''
     ) {
         Test-MicrosoftPublisher -Subject $_ | Should -BeFalse
     }
     It 'Get-DnValue doc dung gia tri co dau phay trong ngoac kep' {
         Get-DnValue -Subject 'CN=x, O="A, B Corp", C=US' -Key 'O' | Should -Be 'A, B Corp'
+    }
+    It 'Get-DnValue khong lay ,O= nam trong gia tri thuoc tinh khac; "" la dau ngoac kep; khong co key -> $null' {
+        Get-DnValue -Subject 'CN=Evil, OU="x,O=Microsoft Corporation,y", O=Evil Ltd' -Key 'O' | Should -Be 'Evil Ltd'
+        Get-DnValue -Subject 'CN="a ""q"" b", O=X' -Key 'CN' | Should -Be 'a "q" b'
+        Get-DnValue -Subject 'CN=x' -Key 'O' | Should -BeNullOrEmpty
     }
 }
 
@@ -638,17 +659,26 @@ Describe 'Assert-DqmInternet' {
     It 'host khong toi duoc thi nem loi tieng Viet neu ten host' {
         InModuleScope OfficeDQM {
             Mock Test-TcpConnection { $false }
-            { Assert-DqmInternet } | Should -Throw '*officecdn.microsoft.com*'
+            { Assert-DqmInternet -NeedOfficeCdn } | Should -Throw '*officecdn.microsoft.com*'
         }
     }
     It 'kiem tra du cac host se tai tu do: CDN, trang ODT, download.microsoft.com, aka.ms' {
         InModuleScope OfficeDQM {
             $script:seen = [System.Collections.Generic.List[string]]::new()
             Mock Test-TcpConnection { $script:seen.Add($HostName); $true }
-            Assert-DqmInternet -NeedOdtDownload -NeedSaraDownload
+            Assert-DqmInternet -NeedOfficeCdn -NeedOdtDownload -NeedSaraDownload
             $script:seen | Should -Contain 'officecdn.microsoft.com'
             $script:seen | Should -Contain 'www.microsoft.com'
             $script:seen | Should -Contain 'download.microsoft.com'
+            $script:seen | Should -Contain 'aka.ms'
+        }
+    }
+    It 'khong co -NeedOfficeCdn (chi tai SaRA): khong dong vao officecdn, chan CDN van khong chan Cleanup' {
+        InModuleScope OfficeDQM {
+            $script:seen = [System.Collections.Generic.List[string]]::new()
+            Mock Test-TcpConnection { $script:seen.Add($HostName); $HostName -ne 'officecdn.microsoft.com' }
+            { Assert-DqmInternet -NeedSaraDownload } | Should -Not -Throw
+            $script:seen | Should -Not -Contain 'officecdn.microsoft.com'
             $script:seen | Should -Contain 'aka.ms'
         }
     }
@@ -674,7 +704,20 @@ Describe 'Invoke-DqmOfficeInstall - goi truc tiep kiem tra lai Internet' {
             Should -Invoke Invoke-NativeCommand -Times 0 -Exactly
         }
     }
-    It 'co ResolvedSetup: dung luon, khong tai/kiem tra Internet lan nua' {
+    It 'co ResolvedSetup: khong tai lai ODT nhung VAN kiem tra lai officecdn ngay truoc khi chay setup.exe; CDN loi thi khong chay' {
+        InModuleScope OfficeDQM -Parameters @{ w = $TestDrive } {
+            param($w)
+            $script:DryRun = $false
+            Mock Write-DqmLog { }
+            Mock Assert-DqmInternet { throw 'Khong ket noi duoc toi Microsoft' }
+            Mock Get-OdtSetup { 'x' }
+            Mock Invoke-NativeCommand { [pscustomobject]@{ ExitCode = 0; Output = @(); TimedOut = $false; DryRun = $false } }
+            { Invoke-DqmOfficeInstall -WorkFolder $w -ResolvedSetup 'C:\odt\setup.exe' } | Should -Throw '*Microsoft*'
+            Should -Invoke Get-OdtSetup -Times 0 -Exactly
+            Should -Invoke Invoke-NativeCommand -Times 0 -Exactly
+        }
+    }
+    It 'co ResolvedSetup, CDN thong: dung luon, khong tai ODT, kiem tra dung officecdn (khong host tai ODT)' {
         InModuleScope OfficeDQM -Parameters @{ w = $TestDrive } {
             param($w)
             $script:DryRun = $false
@@ -684,7 +727,7 @@ Describe 'Invoke-DqmOfficeInstall - goi truc tiep kiem tra lai Internet' {
             Mock Invoke-NativeCommand { [pscustomobject]@{ ExitCode = 0; Output = @(); TimedOut = $false; DryRun = $false } }
             Invoke-DqmOfficeInstall -WorkFolder $w -ResolvedSetup 'C:\odt\setup.exe'
             Should -Invoke Get-OdtSetup -Times 0 -Exactly
-            Should -Invoke Assert-DqmInternet -Times 0 -Exactly
+            Should -Invoke Assert-DqmInternet -Times 1 -Exactly -ParameterFilter { $NeedOfficeCdn -and -not $NeedOdtDownload -and -not $NeedSaraDownload }
             Should -Invoke Invoke-NativeCommand -Times 1 -Exactly -ParameterFilter { $FilePath -eq 'C:\odt\setup.exe' }
         }
     }
