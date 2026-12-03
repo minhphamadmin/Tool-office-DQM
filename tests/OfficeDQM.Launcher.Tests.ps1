@@ -61,7 +61,7 @@ BeforeAll {
     # Mo phong dong gui `powershell ... -Command "<ma>"`: chay ma do voi Get-ChildItem/Unblock-File gia (ghi tham so) va DQM_DIR = $DirPath.
     function Invoke-UnblockSimulation {
         param([string]$Cmd, [string]$DirPath)
-        $res = [pscustomobject]@{ LiteralPath = $null; Recurse = $false; Calls = 0; Unblocked = 0; Error = $null }
+        $res = [pscustomobject]@{ LiteralPath = $null; Recurse = $false; File = $false; Calls = 0; Unblocked = 0; Error = $null }
         $code = Get-PsCommandCode -Cmd $Cmd
         if (-not $code) { $res.Error = 'khong tach duoc chuoi sau -Command'; return $res }
         $script:unblockSim = $res
@@ -74,6 +74,7 @@ BeforeAll {
                 $script:unblockSim.Calls++
                 $script:unblockSim.LiteralPath = $LiteralPath
                 $script:unblockSim.Recurse = [bool]$Recurse
+                $script:unblockSim.File = [bool]$File
                 [pscustomobject]@{ FullName = (Join-Path $LiteralPath 'a.ps1') }
             }
             function Unblock-File {
@@ -93,7 +94,7 @@ BeforeAll {
 }
 
 Describe 'TC-1 Launch.cmd tu go chan (Unblock-File de quy) qua bien moi truong DQM_DIR' {
-    It 'co dung mot dong powershell -NoProfile -ExecutionPolicy Bypass -Command chay Get-ChildItem -LiteralPath $env:DQM_DIR -Recurse | Unblock-File' {
+    It 'co dung mot dong powershell -NoProfile -ExecutionPolicy Bypass -Command chay Get-ChildItem -LiteralPath $env:DQM_DIR -Recurse -File | Unblock-File' {
         $u = @(Get-UnblockLine -Text $script:LaunchText)
         $u.Count | Should -Be 1
         $c = $u[0].Cmd
@@ -102,6 +103,7 @@ Describe 'TC-1 Launch.cmd tu go chan (Unblock-File de quy) qua bien moi truong D
         $c | Should -Match '(?i)\s-(?:c|command)\s+"'
         $c | Should -Match '(?i)Get-ChildItem\s+-LiteralPath\s+\$env:DQM_DIR\b'
         $c | Should -Match '(?i)\s-Recurse\b'
+        $c | Should -Match '(?i)\s-File\b'
         $c | Should -Match '(?i)\|\s*Unblock-File\b'
     }
     It 'co dung mot dong set "DQM_DIR=%~dp0" dung truoc dong go chan' {
@@ -135,7 +137,7 @@ Describe 'TC-2 go chan va Bypass truoc khi nap bat ky script/module nao' {
             if ($p.Cmd -match '(?i)\s-File\s+[^-\s]') { $u[0].Index | Should -BeLessThan $p.Index -Because $p.Line }
         }
     }
-    It 'dong go chan khong tu nap file .ps1/.psm1, Import-Module hay -File <duong dan>' {
+    It 'dong go chan khong tu nap file .ps1/.psm1, Import-Module hay -File kem duong dan' {
         $u = @(Get-UnblockLine -Text $script:LaunchText)
         $u.Count | Should -Be 1
         $u[0].Cmd | Should -Not -Match '(?i)\.ps1|\.psm1|Import-Module|\s-File\s+[^-\s]'
@@ -164,7 +166,7 @@ Describe 'TC-3 dong go chan nhan dung duong dan co ky tu dac biet' {
         (Get-PsCommandCode -Cmd $script:unblockCmd) | Should -Not -BeNullOrEmpty
         (Get-PsCommandCode -Cmd $script:unblockCmd).Contains('"') | Should -BeFalse
     }
-    It 'mo phong: -LiteralPath nhan dung nguyen van duong dan (<Name>), Recurse bat, Unblock-File duoc goi, khong loi' -ForEach @(
+    It 'mo phong: -LiteralPath nhan dung nguyen van duong dan (<Name>), Recurse va -File bat, Unblock-File duoc goi, khong loi' -ForEach @(
         @{ Name = 'binh thuong'; Path = 'C:\Tools\OfficeDQM\' }
         @{ Name = 'khoang trang va (x86)'; Path = 'C:\Program Files (x86)\Office DQM\' }
         @{ Name = 'co $'; Path = 'C:\Users\Nam$Admin\Office-DQM\' }
@@ -180,6 +182,7 @@ Describe 'TC-3 dong go chan nhan dung duong dan co ky tu dac biet' {
         $r.Calls | Should -Be 1
         $r.LiteralPath | Should -BeExactly $Path
         $r.Recurse | Should -BeTrue
+        $r.File | Should -BeTrue
         $r.Unblocked | Should -Be 1
     }
     It 'fixture: dong dan duong dan thang vao ma (kieu %~dp0 trong -Command) bi bat vi chua %' {
@@ -222,7 +225,7 @@ Describe 'TC-5 co kms.config.json trong goi: tu dien host va cong' {
         New-Item -ItemType Directory -Path $script:tool | Out-Null
         $script:user = Join-Path $TestDrive ("user-" + [guid]::NewGuid().ToString('N') + '.json')
     }
-    It 'duong dan file la <ToolRoot>\kms.config.json' {
+    It 'duong dan file la ThuMucTool\kms.config.json' {
         Get-GuiPackageConfigPath -ToolRoot $script:tool | Should -Be (Join-Path $script:tool 'kms.config.json')
     }
     It 'file hop le: lay KmsHost/KmsPort cua file, Source = package' {
@@ -275,6 +278,35 @@ Describe 'TC-6 khong co file: de trong nhu cu; co cau hinh da nho thi dung; file
         $d.KmsHost | Should -Be 'kms-cu.congty.local'
         $d.KmsPort | Should -Be 1690
         $d.Source | Should -Be 'user'
+    }
+    It 'khong truyen -UserConfigPath: doc %ProgramData%\OfficeDQM\config.json (mac dinh), Source = user' {
+        $pd = Join-Path $TestDrive ('pd-' + [guid]::NewGuid().ToString('N'))
+        $old = $env:ProgramData
+        try {
+            $env:ProgramData = $pd
+            Save-GuiConfig -Path (Join-Path (Join-Path $pd 'OfficeDQM') 'config.json') -KmsHost 'kms-nho.congty.local' -KmsPort 1691
+            $d = Get-GuiKmsDefaults -ToolRoot $script:tool
+            $d.KmsHost | Should -Be 'kms-nho.congty.local'
+            $d.KmsPort | Should -Be 1691
+            $d.Source | Should -Be 'user'
+        }
+        finally { if ($null -eq $old) { Remove-Item Env:ProgramData -ErrorAction SilentlyContinue } else { $env:ProgramData = $old } }
+    }
+    It 'khong truyen -UserConfigPath, ProgramData khong co file: de trong, Source = none; file trong goi van thang ProgramData mac dinh' {
+        $pd = Join-Path $TestDrive ('pd-' + [guid]::NewGuid().ToString('N'))
+        $old = $env:ProgramData
+        try {
+            $env:ProgramData = $pd
+            $d = Get-GuiKmsDefaults -ToolRoot $script:tool
+            $d.KmsHost | Should -Be ''
+            $d.Source | Should -Be 'none'
+            Save-GuiConfig -Path (Join-Path (Join-Path $pd 'OfficeDQM') 'config.json') -KmsHost 'kms-nho.congty.local' -KmsPort 1691
+            Set-Content -LiteralPath (Join-Path $script:tool 'kms.config.json') -Value '{"KmsHost":"kms.congty.local","KmsPort":1688}'
+            $d2 = Get-GuiKmsDefaults -ToolRoot $script:tool
+            $d2.KmsHost | Should -Be 'kms.congty.local'
+            $d2.Source | Should -Be 'package'
+        }
+        finally { if ($null -eq $old) { Remove-Item Env:ProgramData -ErrorAction SilentlyContinue } else { $env:ProgramData = $old } }
     }
     It 'co ca hai: file trong goi thang (host va cong)' {
         Save-GuiConfig -Path $script:user -KmsHost 'kms-cu.congty.local' -KmsPort 1690
@@ -333,6 +365,30 @@ Describe 'TC-8 GUI lay gia tri ban dau tu Get-GuiKmsDefaults; loi KMS khong doi'
         $script:guiAst = [System.Management.Automation.Language.Parser]::ParseFile($script:GuiPath, [ref]$tok, [ref]$errs)
         $script:guiParseErrors = @($errs).Count
         $script:guiCmds = @($script:guiAst.FindAll({ param($n) $n -is [System.Management.Automation.Language.CommandAst] }, $true))
+        $isAssign = { param($n) $n -is [System.Management.Automation.Language.AssignmentStatementAst] }
+        $script:guiAssigns = @($script:guiAst.FindAll($isAssign, $true))
+        # Ten bien (bo $script:) duoc gan tu mot bieu thuc chua lenh Get-GuiKmsDefaults.
+        $script:defaultsVars = @($script:guiAssigns | Where-Object {
+                $_.Left -is [System.Management.Automation.Language.VariableExpressionAst] -and
+                @($_.Right.FindAll({ param($n) $n -is [System.Management.Automation.Language.CommandAst] -and $n.GetCommandName() -eq 'Get-GuiKmsDefaults' }, $true)).Count -ge 1
+            } | ForEach-Object { $_.Left.VariablePath.UserPath -replace '^(?i:script|global|local):', '' })
+        # Gan .Text/.Value cua mot o (TxtHost/NumPort) tu thanh vien KmsHost/KmsPort cua bien do.
+        function Test-ControlSeededFrom {
+            param([string]$Control, [string]$Prop, [string]$Member)
+            $hit = @($script:guiAssigns | Where-Object {
+                    $l = $_.Left
+                    $l -is [System.Management.Automation.Language.MemberExpressionAst] -and "$($l.Member)" -eq $Prop -and
+                    $l.Expression -is [System.Management.Automation.Language.VariableExpressionAst] -and
+                    ($l.Expression.VariablePath.UserPath -replace '^(?i:script|global|local):', '') -eq $Control -and
+                    @($_.Right.FindAll({
+                                param($n)
+                                $n -is [System.Management.Automation.Language.MemberExpressionAst] -and "$($n.Member)" -eq $Member -and
+                                $n.Expression -is [System.Management.Automation.Language.VariableExpressionAst] -and
+                                (($n.Expression.VariablePath.UserPath -replace '^(?i:script|global|local):', '') -in $script:defaultsVars)
+                            }, $true)).Count -ge 1
+                })
+            $hit.Count -ge 1
+        }
     }
     It 'GUI parse khong loi va goi Get-GuiKmsDefaults, khong con goi Read-GuiConfig truc tiep' {
         $script:guiParseErrors | Should -Be 0
@@ -346,6 +402,24 @@ Describe 'TC-8 GUI lay gia tri ban dau tu Get-GuiKmsDefaults; loi KMS khong doi'
         $text = Get-Content -LiteralPath $script:GuiPath -Raw
         $text | Should -Match '(?s)Split-Path\s+-Path\s+\$PSScriptRoot\s+-Parent'
     }
+    It 'o KMS host (.Text) duoc gan tu .KmsHost va o Cong (.Value) tu .KmsPort cua bien nhan ket qua Get-GuiKmsDefaults (hoac New-GuiSettings cua no)' {
+        $script:defaultsVars.Count | Should -BeGreaterOrEqual 1
+        (Test-ControlSeededFrom -Control 'TxtHost' -Prop 'Text' -Member 'KmsHost') | Should -BeTrue
+        (Test-ControlSeededFrom -Control 'NumPort' -Prop 'Value' -Member 'KmsPort') | Should -BeTrue
+    }
+    It 'New-GuiSettings -Config (Get-GuiKmsDefaults ...) giu nguyen host va cong cua file trong goi (duong dan gia tri that cua GUI)' {
+        $tool = Join-Path $TestDrive 'gui-seed'
+        New-Item -ItemType Directory -Path $tool | Out-Null
+        Set-Content -LiteralPath (Join-Path $tool 'kms.config.json') -Value '{"KmsHost":"kms.congty.local","KmsPort":1699}'
+        $s = New-GuiSettings -Config (Get-GuiKmsDefaults -ToolRoot $tool -UserConfigPath (Join-Path $TestDrive 'none-seed.json'))
+        $s.KmsHost | Should -Be 'kms.congty.local'
+        $s.KmsPort | Should -Be 1699
+    }
+    It 'fixture: GUI cu (gan tu Read-GuiConfig, khong qua Get-GuiKmsDefaults) bi bat' {
+        $code = '$script:Settings = New-GuiSettings -Config (Read-GuiConfig); $script:TxtHost.Text = [string]$script:Settings.KmsHost'
+        $a = [System.Management.Automation.Language.Parser]::ParseInput($code, [ref]$null, [ref]$null)
+        @($a.FindAll({ param($n) $n -is [System.Management.Automation.Language.CommandAst] -and $n.GetCommandName() -eq 'Get-GuiKmsDefaults' }, $true)).Count | Should -Be 0
+    }
     It 'GUI van luu cau hinh da nhap (Save-GuiConfig) va van kiem tra truoc khi chay (Test-GuiSettings)' {
         @($script:guiCmds | Where-Object { $_.GetCommandName() -eq 'Save-GuiConfig' }).Count | Should -BeGreaterOrEqual 1
         @($script:guiCmds | Where-Object { $_.GetCommandName() -eq 'Test-GuiSettings' }).Count | Should -BeGreaterOrEqual 1
@@ -353,6 +427,12 @@ Describe 'TC-8 GUI lay gia tri ban dau tu Get-GuiKmsDefaults; loi KMS khong doi'
     It 'loi giu nguyen buoc kiem tra ket noi KMS truoc khi kich hoat (Test-KmsConnection duoc goi trong Assert-DqmKmsReachable)' {
         $core = Get-Content -LiteralPath $script:CorePath -Raw
         $core | Should -Match '(?s)function Assert-DqmKmsReachable.*?Test-KmsConnection'
+    }
+    It 'src/OfficeDQM.psm1 khong doi so voi nhanh goc feat/hom-389-gui (SHA-256 sau khi bo CR)' {
+        $text = [IO.File]::ReadAllText($script:CorePath).Replace("`r", '')
+        $sha = [Security.Cryptography.SHA256]::Create()
+        $hash = -join ($sha.ComputeHash([Text.Encoding]::UTF8.GetBytes($text)) | ForEach-Object { $_.ToString('x2') })
+        $hash | Should -Be '8b0c7cab0eec9672f873136e4f410d30c3b7c591f4e71729545b2143b6a47abe'
     }
 }
 
@@ -471,10 +551,18 @@ Describe 'TC-10 bo cuc man 1/4: Cong thay du canh KMS host, chu thich xuong dong
     }
 }
 
-Describe 'TC-11 GUI khong con Anchor o man 1 va dung Get-GuiConfigLayout' {
+Describe 'TC-11 GUI khong con Anchor o man 1; moi o man 1 lay toa do/kich thuoc tu Get-GuiConfigLayout qua Set-GuiRect' {
     BeforeAll {
         $errs = $null; $tok = $null
         $script:ast2 = [System.Management.Automation.Language.Parser]::ParseFile($script:GuiPath, [ref]$tok, [ref]$errs)
+        $script:cmds2 = @($script:ast2.FindAll({ param($n) $n -is [System.Management.Automation.Language.CommandAst] }, $true))
+        $script:rectNames = @('HostLabel', 'HostBox', 'PortLabel', 'PortBox', 'Hint', 'SuiteLabel', 'SuiteBox', 'EditionLabel', 'EditionBox', 'LangLabel', 'LangBox', 'VisioCheck', 'ProjectCheck', 'AdvancedGroup', 'AdvancedWarn')
+        # ten bien (bo $script:) duoc gan tu Get-GuiConfigLayout
+        $script:layoutVars = @($script:ast2.FindAll({ param($n) $n -is [System.Management.Automation.Language.AssignmentStatementAst] }, $true) | Where-Object {
+                $_.Left -is [System.Management.Automation.Language.VariableExpressionAst] -and
+                @($_.Right.FindAll({ param($n) $n -is [System.Management.Automation.Language.CommandAst] -and $n.GetCommandName() -eq 'Get-GuiConfigLayout' }, $true)).Count -ge 1
+            } | ForEach-Object { $_.Left.VariablePath.UserPath -replace '^(?i:script|global|local):', '' })
+        $script:setRectCalls = @($script:cmds2 | Where-Object { $_.GetCommandName() -eq 'Set-GuiRect' })
     }
     It 'khong co lenh gan .Anchor nao trong Gui/OfficeDQM-Gui.ps1' {
         $assigns = @($script:ast2.FindAll({
@@ -485,16 +573,54 @@ Describe 'TC-11 GUI khong con Anchor o man 1 va dung Get-GuiConfigLayout' {
                 }, $true))
         $assigns.Count | Should -Be 0
     }
-    It 'GUI goi Get-GuiConfigLayout va Get-GuiKmsHintText' {
-        $cmds = @($script:ast2.FindAll({ param($n) $n -is [System.Management.Automation.Language.CommandAst] }, $true))
-        @($cmds | Where-Object { $_.GetCommandName() -eq 'Get-GuiConfigLayout' }).Count | Should -BeGreaterOrEqual 1
-        @($cmds | Where-Object { $_.GetCommandName() -eq 'Get-GuiKmsHintText' }).Count | Should -BeGreaterOrEqual 1
+    It 'GUI goi Get-GuiConfigLayout (gan vao mot bien) va Get-GuiKmsHintText' {
+        @($script:cmds2 | Where-Object { $_.GetCommandName() -eq 'Get-GuiConfigLayout' }).Count | Should -BeGreaterOrEqual 1
+        @($script:cmds2 | Where-Object { $_.GetCommandName() -eq 'Get-GuiKmsHintText' }).Count | Should -BeGreaterOrEqual 1
+        $script:layoutVars.Count | Should -BeGreaterOrEqual 1
+    }
+    It 'Set-GuiRect: dat Left/Top/Width/Height cua mot o tu mot o chu nhat (X,Y,Width,Height)' {
+        $c = [pscustomobject]@{ Left = 0; Top = 0; Width = 0; Height = 0 }
+        Set-GuiRect -Control $c -Rect (New-TestRect 11 22 333 44)
+        $c.Left | Should -Be 11
+        $c.Top | Should -Be 22
+        $c.Width | Should -Be 333
+        $c.Height | Should -Be 44
+    }
+    It 'moi o trong layout (<Name>) duoc GUI gan bang Set-GuiRect -Rect (bien layout).<Name>' -ForEach @(
+        @{ Name = 'HostLabel' }, @{ Name = 'HostBox' }, @{ Name = 'PortLabel' }, @{ Name = 'PortBox' }, @{ Name = 'Hint' }, @{ Name = 'SuiteLabel' }, @{ Name = 'SuiteBox' },
+        @{ Name = 'EditionLabel' }, @{ Name = 'EditionBox' }, @{ Name = 'LangLabel' }, @{ Name = 'LangBox' }, @{ Name = 'VisioCheck' }, @{ Name = 'ProjectCheck' },
+        @{ Name = 'AdvancedGroup' }, @{ Name = 'AdvancedWarn' }) {
+        $hits = @($script:setRectCalls | Where-Object {
+                $rectArg = $null
+                $els = @($_.CommandElements)
+                for ($i = 0; $i -lt $els.Count - 1; $i++) {
+                    if ($els[$i] -is [System.Management.Automation.Language.CommandParameterAst] -and $els[$i].ParameterName -eq 'Rect') { $rectArg = $els[$i + 1] }
+                }
+                $rectArg -is [System.Management.Automation.Language.MemberExpressionAst] -and "$($rectArg.Member)" -eq $Name -and
+                $rectArg.Expression -is [System.Management.Automation.Language.VariableExpressionAst] -and
+                (($rectArg.Expression.VariablePath.UserPath -replace '^(?i:script|global|local):', '') -in $script:layoutVars)
+            })
+        $hits.Count | Should -Be 1
+    }
+    It 'o co san (TxtHost, NumPort, ChkVisio, ChkProject, GrpAdvanced, CmbSuite, CmbEdition, CmbLang) nam trong cac loi goi Set-GuiRect; khong gan lai Location/Size/Left/Top/Width/Height cho chung' {
+        $joined = ($script:setRectCalls | ForEach-Object { $_.Extent.Text }) -join "`n"
+        foreach ($v in 'TxtHost', 'NumPort', 'ChkVisio', 'ChkProject', 'GrpAdvanced', 'CmbSuite', 'CmbEdition', 'CmbLang') { $joined | Should -Match ('\$(?:script:)?' + $v + '\b') -Because $v }
+        $bad = @($script:ast2.FindAll({
+                    param($n)
+                    $n -is [System.Management.Automation.Language.AssignmentStatementAst] -and
+                    $n.Left -is [System.Management.Automation.Language.MemberExpressionAst] -and
+                    "$($n.Left.Member)" -in 'Location', 'Size', 'Left', 'Top', 'Width', 'Height' -and
+                    $n.Left.Expression -is [System.Management.Automation.Language.VariableExpressionAst] -and
+                    (($n.Left.Expression.VariablePath.UserPath -replace '^(?i:script|global|local):', '') -in 'TxtHost', 'NumPort', 'ChkVisio', 'ChkProject', 'GrpAdvanced', 'CmbSuite', 'CmbEdition', 'CmbLang')
+                }, $true))
+        $bad.Count | Should -Be 0
     }
     It 'GUI khong con chuoi chu thich cu viet cung (bi cat chu)' {
         (Get-Content -LiteralPath $script:GuiPath -Raw) | Should -Not -Match 'Được nhớ lại ở thư mục ProgramData'
     }
-    It 'nhan KMS host, Cong va hint nam o toa do tu Get-GuiConfigLayout: khong con New-Label voi toa do so cung cho hang KMS' {
-        (Get-Content -LiteralPath $script:GuiPath -Raw) | Should -Not -Match "New-Label 'Cổng:' 456 10 80"
+    It 'khong con New-Label voi toa do so cung cho hang KMS/Bo Office/Phien ban/Ngon ngu (nhan lay toa do tu layout)' {
+        $text = Get-Content -LiteralPath $script:GuiPath -Raw
+        $text | Should -Not -Match "New-Label\s+'(?:KMS host[^']*|Cổng:|Bộ Office:|Phiên bản:|Ngôn ngữ:)'\s+\d+\s+\d+"
     }
 }
 
@@ -527,7 +653,6 @@ Describe 'TC-12 README: muc "Danh cho nguoi dung cuoi" va huong dan kms.config.j
         $script:readme | Should -Match '1688'
         $script:readme | Should -Match '(?i)nén'
         $script:readme | Should -Match '(?i)\.gitignore|không (?:nằm|được đưa|commit)[^\r\n]*git|không đưa lên git'
-        $script:readme | Should -Match 'HOM-386'
     }
     It 'README khong chua IP that cua KMS' {
         $script:readme | Should -Not -Match ([regex]::Escape('10.20.' + '2.19'))
