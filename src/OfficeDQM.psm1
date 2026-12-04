@@ -184,9 +184,16 @@ function Invoke-NativeCommand {
     }
 
     $timedOut = $false
+    $sw = [Diagnostics.Stopwatch]::StartNew()
     try {
-        $proc = Start-Process @startArgs
-        $sw = [Diagnostics.Stopwatch]::StartNew()
+        try { $proc = Start-Process @startArgs }
+        catch {
+            # Bi chan (antivirus/chinh sach/quyen) thi Start-Process nem loi ngay: phai ghi ro duong dan + nguyen nhan, khong de im lang.
+            Write-DqmLog "Khong khoi chay duoc '$FilePath': $($_.Exception.Message)" 'ERROR'
+            throw "Khong khoi chay duoc '$FilePath': $($_.Exception.Message)"
+        }
+        # Giu handle ngay sau khi chay: Windows PowerShell 5.1 co the tra ExitCode rong neu khong cache handle (Start-Process -PassThru khong -Wait).
+        try { $null = $proc.Handle } catch { }
         while (-not $proc.HasExited) {
             Start-Sleep -Milliseconds 700
             & $drain
@@ -200,6 +207,9 @@ function Invoke-NativeCommand {
         $proc.WaitForExit()
         & $drain
         $code = if ($timedOut) { -1 } else { $proc.ExitCode }
+        $codeText = if ($null -eq $code) { 'khong doc duoc' } else { [string]$code }
+        Write-DqmLog ("Ket thuc {0}: exit {1} sau {2} giay{3}" -f (Split-Path -Leaf $FilePath), $codeText, [int]$sw.Elapsed.TotalSeconds, $(if ($timedOut) { ' (het gio)' } else { '' }))
+        if ($null -eq $code) { Write-DqmLog "Khong doc duoc exit code cua '$FilePath' (Windows khong tra ma thoat); khong coi la 0." 'WARN' }
     }
     finally {
         Remove-Item -LiteralPath $outFile, $errFile -Force -ErrorAction SilentlyContinue
@@ -532,13 +542,58 @@ function Get-OdtSetup {
     $dir = Join-Path $WorkFolder 'ODT'
     Write-DqmLog "Tai ODT: $url"
     Invoke-WebRequest -Uri $url -OutFile $pkg -UseBasicParsing
+    $pkgSize = if (Test-Path -LiteralPath $pkg) { (Get-Item -LiteralPath $pkg).Length } else { 0 }
+    if ($pkgSize -le 0) {
+        $msg = "File ODT tai ve bi rong hoac khong ton tai: '$pkg' ($pkgSize byte). Kiem tra mang/antivirus roi chay lai."
+        Write-DqmLog $msg 'ERROR'
+        throw $msg
+    }
+    Write-DqmLog "Da tai ODT: $pkg ($pkgSize byte)"
     Assert-MicrosoftSigned -Path $pkg
-    $r = Invoke-NativeCommand -FilePath $pkg -ArgumentList @('/quiet', "/extract:$dir") -TimeoutSec 300
-    if ($r.ExitCode -ne 0) { throw "Giai nen ODT that bai (exit $($r.ExitCode))." }
-    $exe = Join-Path $dir 'setup.exe'
-    if (-not (Test-Path -LiteralPath $exe)) { throw 'Goi ODT khong chua setup.exe.' }
+    $exe = Expand-OdtPackage -Package $pkg -Dir $dir
     Assert-MicrosoftSigned -Path $exe
     return $exe
+}
+
+function Expand-OdtPackage {
+    <#
+        Giai nen goi ODT (da kiem chu ky) bang '/quiet /extract:', cho tien trinh xong, kiem ma thoat va setup.exe; tra duong dan setup.exe.
+        Hong thi ghi ERROR (ma thoat, duong dan + dung luong goi, thu muc dich, dau ra) roi thu lai 1 lan sau 3 giay vao thu muc moi
+        (Defender quet/khoa file vua tai la nguyen nhan thuong gap). Khong tai lai: goi da co chu ky hop le nen khong hong.
+        Khong khoi chay duoc (bi chan) thi khong thu lai.
+    #>
+    param([Parameter(Mandatory)][string]$Package, [Parameter(Mandatory)][string]$Dir)
+    $pkgSize = (Get-Item -LiteralPath $Package).Length
+    $maxTry = 2
+    $lastReason = ''
+    for ($try = 1; $try -le $maxTry; $try++) {
+        $target = if ($try -eq 1) { $Dir } else { '{0}_{1}' -f $Dir, $try }
+        if (Test-Path -LiteralPath $target) { Remove-Item -LiteralPath $target -Recurse -Force -ErrorAction SilentlyContinue }
+        try {
+            $r = Invoke-NativeCommand -FilePath $Package -ArgumentList @('/quiet', "/extract:$target") -TimeoutSec 300
+        }
+        catch {
+            $msg = "Khong chay duoc goi ODT '$Package' ($pkgSize byte): $($_.Exception.Message). Co the antivirus/Windows Defender hoac chinh sach may dang chan file vua tai: xem Protection history, cho phep thu muc '$(Split-Path -Parent $Package)' roi chay lai."
+            Write-DqmLog $msg 'ERROR'
+            throw $msg
+        }
+        $exe = Join-Path $target 'setup.exe'
+        $hasExe = Test-Path -LiteralPath $exe
+        $exitKnown = $null -ne $r.ExitCode
+        if ($hasExe -and -not $r.TimedOut -and (-not $exitKnown -or $r.ExitCode -eq 0)) {
+            if (-not $exitKnown) { Write-DqmLog "Khong doc duoc exit code nhung da co $exe nen coi la giai nen xong (se kiem chu ky)." 'WARN' }
+            return $exe
+        }
+        $fileCount = if (Test-Path -LiteralPath $target) { @(Get-ChildItem -LiteralPath $target -Recurse -File -ErrorAction SilentlyContinue).Count } else { 0 }
+        $lastReason = if ($r.TimedOut) { 'het gio' } elseif ($exitKnown) { "exit $($r.ExitCode)" } else { 'khong doc duoc exit code' }
+        $tail = @($r.Output | Select-Object -Last 5) -join ' / '
+        Write-DqmLog ("Giai nen ODT that bai (lan {0}/{1}): {2}; goi '{3}' ({4} byte); thu muc dich '{5}' ({6} tep, {7}).{8}" -f $try, $maxTry, $lastReason, $Package, $pkgSize, $target, $fileCount, $(if ($hasExe) { 'co setup.exe' } else { 'khong co setup.exe' }), $(if ($tail) { " Dau ra: $tail" } else { '' })) 'ERROR'
+        if ($try -lt $maxTry) {
+            Write-DqmLog 'Cho 3 giay roi thu giai nen lai 1 lan vao thu muc moi.' 'WARN'
+            Start-Sleep -Seconds 3
+        }
+    }
+    throw "Giai nen ODT that bai sau $maxTry lan ($lastReason). Goi: '$Package' ($pkgSize byte). Xem cac dong [ERROR] o tren; co the do antivirus/Defender."
 }
 
 #endregion
@@ -811,6 +866,11 @@ function Invoke-OfficeReset {
         $ok = -not ($results | Where-Object { -not $_.Success })
         Write-DqmLog $(if ($ok) { 'HOAN TAT.' } else { 'KET THUC VOI LOI. Xem log de biet buoc nao that bai.' }) $(if ($ok) { 'OK' } else { 'ERROR' })
         return [pscustomobject]@{ Success = [bool]$ok; Steps = $results.ToArray(); LogFile = $log }
+    }
+    catch {
+        # Loi o pha kiem tra/chuan bi (tai + giai nen ODT, SaRA, mang...) nam ngoai vong lap tung buoc: phai co dong ERROR trong log roi moi ne loi ra ngoai.
+        Write-DqmLog "Quy trinh dung o pha chuan bi/kiem tra truoc khi chay cac buoc: $($_.Exception.Message)" 'ERROR'
+        throw
     }
     finally { $script:DryRun = $false; $script:LogSink = $null }
 }
