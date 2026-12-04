@@ -42,7 +42,7 @@ Describe 'Invoke-NativeCommand - khong khoi chay duoc / ma thoat' {
         InModuleScope OfficeDQM {
             $script:DryRun = $false
             $script:logs = [System.Collections.Generic.List[string]]::new()
-            Mock Write-DqmLog { $script:logs.Add(('{0}|{1}' -f $(if ($PSBoundParameters.ContainsKey('Level')) { $Level } else { 'INFO' }), $Message)) }
+            Mock Write-DqmLog { $script:logs.Add(('{0}|{1}' -f $(if ($Level) { $Level } else { 'INFO' }), $Message)) }
         }
     }
     It 'TC-3: Start-Process nem loi -> dong ERROR co duong dan + thong diep goc, loi tieng Viet chua duong dan' {
@@ -89,7 +89,7 @@ Describe 'Get-OdtSetup - giai nen (HOM-436)' {
             $script:runs = [System.Collections.Generic.List[string]]::new()
             $script:outcomes = [System.Collections.Generic.Queue[object]]::new()
             $script:pkgBytes = 200
-            Mock Write-DqmLog { $script:logs.Add(('{0}|{1}' -f $(if ($PSBoundParameters.ContainsKey('Level')) { $Level } else { 'INFO' }), $Message)) }
+            Mock Write-DqmLog { $script:logs.Add(('{0}|{1}' -f $(if ($Level) { $Level } else { 'INFO' }), $Message)) }
             Mock Start-Sleep { }
             Mock Invoke-WebRequest {
                 if ($OutFile) { [IO.File]::WriteAllBytes($OutFile, [byte[]]::new($script:pkgBytes)); return }
