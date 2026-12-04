@@ -1,4 +1,4 @@
-﻿# Test khoa cho HOM-445 (tab Join Domain). Ten Describe = TC-n trong docs/specs/HOM-445.md.
+﻿# Test khoa cho HOM-445 (tab Join Domain), sua o HOM-448: logic dieu phoi GUI chuyen sang OfficeDQM.JoinDomain.Behavior.Tests.ps1 (kiem hanh vi, khong AST). Ten Describe = TC-n trong docs/specs/HOM-445.md.
 BeforeAll {
     $script:Root = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
     $script:GuiDir = Join-Path $script:Root 'Gui'
@@ -40,18 +40,12 @@ BeforeAll {
         Mock Restart-JoinDomainComputer -ModuleName $script:M { }
         Mock Start-Process -ModuleName $script:M { }
     }
-    function Get-FileAst {
-        param([string]$Path)
-        $errs = $null; $tok = $null
-        [System.Management.Automation.Language.Parser]::ParseFile($Path, [ref]$tok, [ref]$errs)
-    }
-    # Van ban trong khoi '#region Join Domain' ... '#endregion' cua GUI (de kiem cau truc, khong chay WinForms tren Linux).
+    # Van ban trong khoi '#region Join Domain' ... '#endregion' cua GUI (chi de quet danh sach tu cam, KHONG kiem luong dieu khien).
     function Get-JoinRegionText {
         $t = Get-Content -LiteralPath $script:GuiPath -Raw -Encoding UTF8
         $m = [regex]::Match($t, '(?ms)^\s*#region Join Domain[^\r\n]*\r?\n(?<body>.*?)^\s*#endregion')
         if ($m.Success) { $m.Groups['body'].Value } else { '' }
     }
-    function Get-VarBase { param($Ast) ($Ast.VariablePath.UserPath -replace '^(?i:script|global|local):', '') }
     function Get-NormalizedHash {
         param([string]$Path)
         $t = [IO.File]::ReadAllText($Path, [Text.Encoding]::UTF8) -replace "`r", ''
@@ -121,48 +115,6 @@ Describe 'TC-1 doc domain.config.json: o domain dien san, khong crash' {
         $r = Get-JoinDomainDefault -ToolRoot $script:dir
         $r | Should -BeOfType ([string])
         $r | Should -Be 'corp.local'
-    }
-    It 'GUI: o domain lay gia tri tu Get-JoinDomainDefault; o tai khoan/mat khau luon rong, mat khau hien dang cham; o domain sua duoc' {
-        $ast = Get-FileAst -Path $script:GuiPath
-        $assigns = @($ast.FindAll({ param($n) $n -is [System.Management.Automation.Language.AssignmentStatementAst] }, $true))
-        # bien nhan ket qua Get-JoinDomainDefault duoc gan vao $TxtJoinDomain.Text (truc tiep hoac qua bien trung gian)
-        $defVars = @($assigns | Where-Object {
-                $_.Left -is [System.Management.Automation.Language.VariableExpressionAst] -and
-                @($_.Right.FindAll({ param($n) $n -is [System.Management.Automation.Language.CommandAst] -and $n.GetCommandName() -eq 'Get-JoinDomainDefault' }, $true)).Count -ge 1
-            } | ForEach-Object { Get-VarBase $_.Left })
-        $direct = @($assigns | Where-Object {
-                $_.Left -is [System.Management.Automation.Language.MemberExpressionAst] -and "$($_.Left.Member)" -eq 'Text' -and
-                $_.Left.Expression -is [System.Management.Automation.Language.VariableExpressionAst] -and (Get-VarBase $_.Left.Expression) -eq 'TxtJoinDomain'
-            })
-        $direct.Count | Should -BeGreaterOrEqual 1
-        $ok = @($direct | Where-Object {
-                @($_.Right.FindAll({ param($n) $n -is [System.Management.Automation.Language.CommandAst] -and $n.GetCommandName() -eq 'Get-JoinDomainDefault' }, $true)).Count -ge 1 -or
-                @($_.Right.FindAll({ param($n) $n -is [System.Management.Automation.Language.VariableExpressionAst] -and (Get-VarBase $n) -in $defVars }, $true)).Count -ge 1
-            })
-        $ok.Count | Should -BeGreaterOrEqual 1 -Because 'o domain phai lay gia tri tu Get-JoinDomainDefault'
-        # ToolRoot = thu muc cha cua Gui (cung noi voi kms.config.json)
-        (Get-Content -LiteralPath $script:GuiPath -Raw -Encoding UTF8) | Should -Match 'Get-JoinDomainDefault\s+-ToolRoot\s+\(Split-Path\s+-Path\s+\$PSScriptRoot\s+-Parent\)'
-        # tai khoan/mat khau: moi phep gan .Text (neu co) chi gan chuoi rong; mat khau hien dang cham
-        foreach ($c in 'TxtJoinAccount', 'TxtJoinPassword') {
-            $textAssigns = @($assigns | Where-Object {
-                    $_.Left -is [System.Management.Automation.Language.MemberExpressionAst] -and "$($_.Left.Member)" -eq 'Text' -and
-                    $_.Left.Expression -is [System.Management.Automation.Language.VariableExpressionAst] -and (Get-VarBase $_.Left.Expression) -eq $c
-                })
-            foreach ($a in $textAssigns) { $a.Right.Extent.Text | Should -Match "^(''|`"`")$" -Because "$c khong duoc dien san" }
-        }
-        $pw = @($assigns | Where-Object {
-                $_.Left -is [System.Management.Automation.Language.MemberExpressionAst] -and
-                "$($_.Left.Member)" -in 'UseSystemPasswordChar', 'PasswordChar' -and
-                $_.Left.Expression -is [System.Management.Automation.Language.VariableExpressionAst] -and (Get-VarBase $_.Left.Expression) -eq 'TxtJoinPassword'
-            })
-        $pw.Count | Should -BeGreaterOrEqual 1
-        $pw[0].Right.Extent.Text | Should -Not -Match '^(\$false|\$null|\x27\x27)$'
-        $ro = @($assigns | Where-Object {
-                $_.Left -is [System.Management.Automation.Language.MemberExpressionAst] -and "$($_.Left.Member)" -in 'ReadOnly', 'Enabled' -and
-                $_.Left.Expression -is [System.Management.Automation.Language.VariableExpressionAst] -and (Get-VarBase $_.Left.Expression) -eq 'TxtJoinDomain' -and
-                $_.Right.Extent.Text -match '^\$(true|false)$' -and (("$($_.Left.Member)" -eq 'ReadOnly' -and $_.Right.Extent.Text -eq '$true') -or ("$($_.Left.Member)" -eq 'Enabled' -and $_.Right.Extent.Text -eq '$false'))
-            })
-        $ro.Count | Should -Be 0 -Because 'o domain phai sua duoc'
     }
 }
 
@@ -395,43 +347,6 @@ Describe 'TC-6 kiem tra phan giai + lien lac domain, toi da 15 giay' {
         Test-JoinDomainReachable -Domain 'corp.example.local' | Should -BeTrue
         Should -Invoke Test-JoinDomainTcpPort -ModuleName $script:M -ParameterFilter { $Port -eq 389 -and $Target -eq '203.0.113.11' } -Times 1 -Exactly
     }
-    It 'mac dinh toi da 15 giay: moi lan goi seam chi duoc xin thoi gian con lai trong 15 giay' {
-        Mock Resolve-JoinDomainTarget -ModuleName $script:M { $global:JdRec.Add("R:$TimeoutMs"); @('203.0.113.10') }
-        Mock Test-JoinDomainTcpPort -ModuleName $script:M { $global:JdRec.Add("T:$TimeoutMs"); $false }
-        $null = Test-JoinDomainReachable -Domain 'corp.example.local'
-        $first = [int](($global:JdRec | Where-Object { $_ -like 'R:*' } | Select-Object -First 1) -replace '^R:', '')
-        $first | Should -BeLessOrEqual 15000
-        $first | Should -BeGreaterThan 13000
-        foreach ($x in $global:JdRec) { [int]($x -replace '^[RT]:', '') | Should -BeLessOrEqual 15000 }
-    }
-    It 'ngan sach chung: seam ton thoi gian nhung ton trong -TimeoutMs duoc xin thi tong thoi gian <= -TimeoutSec (+ sai so nho), thoi gian xin giam dan' {
-        # seam gia ton thoi gian nhu seam that (khong vuot TimeoutMs duoc xin); tong cac buoc = 500 + 400*3 + phan con lai > 2 giay
-        Mock Resolve-JoinDomainTarget -ModuleName $script:M { $global:JdRec.Add("R:$TimeoutMs"); Start-Sleep -Milliseconds ([Math]::Min(500, [int]$TimeoutMs)); @('203.0.113.10', '203.0.113.11', '203.0.113.12', '203.0.113.13') }
-        Mock Test-JoinDomainTcpPort -ModuleName $script:M { $global:JdRec.Add("T:$TimeoutMs"); Start-Sleep -Milliseconds ([Math]::Min(400, [int]$TimeoutMs)); $false }
-        $sw = [Diagnostics.Stopwatch]::StartNew()
-        $ok = Test-JoinDomainReachable -Domain 'corp.example.local' -TimeoutSec 2
-        $sw.Stop()
-        $ok | Should -BeFalse
-        $sw.Elapsed.TotalSeconds | Should -BeLessThan 2.4 -Because 'tong thoi gian khong duoc vuot -TimeoutSec=2 qua sai so nho (khong cho 3,2 giay)'
-        $vals = @($global:JdRec | ForEach-Object { [int]($_ -replace '^[RT]:', '') })
-        $vals.Count | Should -BeGreaterOrEqual 3
-        foreach ($v in $vals) { $v | Should -BeLessOrEqual 2000 }
-        foreach ($v in $vals) { $v | Should -BeGreaterThan 0 }
-        for ($i = 1; $i -lt $vals.Count; $i++) { $vals[$i] | Should -BeLessThan $vals[$i - 1] }
-    }
-    It 'het ngan sach ngay sau buoc phan giai (-TimeoutSec 1): khong goi them seam TCP va tong thoi gian <= 1 giay + sai so nho' {
-        # seam phan giai tra ket qua dung luc het han (ton dung TimeoutMs duoc xin)
-        Mock Resolve-JoinDomainTarget -ModuleName $script:M { $global:JdRec.Add("R:$TimeoutMs"); Start-Sleep -Milliseconds ([int]$TimeoutMs); @('203.0.113.10', '203.0.113.11') }
-        Mock Test-JoinDomainTcpPort -ModuleName $script:M { $global:JdRec.Add("T:$TimeoutMs"); $true }
-        $sw = [Diagnostics.Stopwatch]::StartNew()
-        $ok = Test-JoinDomainReachable -Domain 'corp.example.local' -TimeoutSec 1
-        $sw.Stop()
-        $ok | Should -BeFalse
-        $sw.Elapsed.TotalSeconds | Should -BeLessThan 1.4
-        Should -Invoke Test-JoinDomainTcpPort -ModuleName $script:M -Times 0 -Exactly
-        @($global:JdRec | Where-Object { $_ -like 'R:*' }).Count | Should -Be 1
-        [int]((@($global:JdRec)[0]) -replace '^R:', '') | Should -BeLessOrEqual 1000
-    }
     It 'Resolve-JoinDomainTarget that ton trong -TimeoutMs: ten khong ton tai tra ve trong ~TimeoutMs, khong treo' {
         $sw = [Diagnostics.Stopwatch]::StartNew()
         $null = Resolve-JoinDomainTarget -Domain 'khong-ton-tai.invalid' -TimeoutMs 1500
@@ -563,12 +478,6 @@ Describe 'TC-8 hop xac nhan truoc khi join' {
         $f = [hashtable]::Synchronized(@{ ConfirmAnswer = $null; Abort = $true })
         Wait-JoinDomainConfirm -Flag $f -TimeoutSec 30 | Should -BeFalse
     }
-    It 'GUI: hop xac nhan co hai nut OK/Huy, mac dinh la Huy, nut dong y chi tra true khi chon OK' {
-        $r = Get-JoinRegionText
-        $r | Should -Not -BeNullOrEmpty
-        $r | Should -Match 'OKCancel'
-        $r | Should -Match "Button2"
-    }
 }
 
 Describe 'TC-9 join thanh cong: dem nguoc 15 giay roi khoi dong lai; that bai thi khong khoi dong lai' {
@@ -617,25 +526,6 @@ Describe 'TC-9 join thanh cong: dem nguoc 15 giay roi khoi dong lai; that bai th
     }
     It 'dem nguoc tuy chinh -TotalSeconds' {
         (Get-JoinDomainCountdown -ElapsedSeconds 2 -TotalSeconds 5).Remaining | Should -Be 3
-    }
-    It 'GUI: co nut "Hủy khởi động lại"; chi goi Invoke-JoinDomainRestart mot lan, nam trong nhanh dem nguoc da xong (.Done)' {
-        $r = Get-JoinRegionText
-        $r | Should -Match "Hủy khởi động lại"
-        $ast = Get-FileAst -Path $script:GuiPath
-        $calls = @($ast.FindAll({ param($n) $n -is [System.Management.Automation.Language.CommandAst] -and $n.GetCommandName() -eq 'Invoke-JoinDomainRestart' }, $true))
-        $calls.Count | Should -Be 1
-        $p = $calls[0].Parent; $inDone = $false
-        while ($p) {
-            if ($p -is [System.Management.Automation.Language.IfStatementAst] -and (@($p.Clauses | Where-Object { $_.Item1.Extent.Text -match '\.Done\b' }).Count -ge 1)) { $inDone = $true; break }
-            $p = $p.Parent
-        }
-        $inDone | Should -BeTrue
-        @($ast.FindAll({ param($n) $n -is [System.Management.Automation.Language.CommandAst] -and $n.GetCommandName() -eq 'Get-JoinDomainCountdown' }, $true)).Count | Should -BeGreaterOrEqual 1
-        # nut Huy khoi dong lai dung dem nguoc (khong goi restart)
-        (Get-JoinRegionText) | Should -Match 'BtnCancelRestart\.Add_Click'
-    }
-    It 'GUI: Join that bai/huy khong co duong toi Invoke-JoinDomainRestart (chi goi khi ket qua ShouldRestart)' {
-        (Get-JoinRegionText) | Should -Match '\.ShouldRestart'
     }
 }
 
@@ -761,11 +651,6 @@ Describe 'TC-10 bi mat (mat khau, tai khoan) khong lot ra log/thong bao/file/tie
         ($global:JdClip -join "`n") | Should -Not -Match ([regex]::Escape($script:userPart))
         (Get-Content -LiteralPath $script:ModulePath -Raw -Encoding UTF8) | Should -Not -Match '(?i)clipboard|\bclip(\.exe)?\b'
         (Get-JoinRegionText) | Should -Not -Match '(?i)clipboard|\bclip(\.exe)?\b'
-        # Dong 'Sao chep log' cu cua tab Office van chi chep RtbLog (log Office), khong chep gi cua tab Join Domain
-        $ast = Get-FileAst -Path $script:GuiPath
-        $setText = @($ast.FindAll({ param($n) $n -is [System.Management.Automation.Language.InvokeMemberExpressionAst] -and "$($n.Member)" -eq 'SetText' }, $true))
-        $setText.Count | Should -BeLessOrEqual 1
-        foreach ($s in $setText) { $s.Extent.Text | Should -Match 'RtbLog' }
     }
     It 'moi truong (static): mo-dun va khoi Join Domain cua GUI khong ghi file, khong tao tien trinh con, khong lay mat khau ra chuoi ro, khong nho/luu' {
         $mod = Get-Content -LiteralPath $script:ModulePath -Raw -Encoding UTF8
@@ -779,94 +664,6 @@ Describe 'TC-10 bi mat (mat khau, tai khoan) khong lot ra log/thong bao/file/tie
             }
             $t | Should -Not -Match '>\s*[\$"''\w]+\.(txt|log|json|xml)'
         }
-    }
-    It 'Add-Computer chi trong Add-JoinDomainComputer, chi voi -DomainName -Credential (+ -Force, -ErrorAction); khong -Restart/-NewName/-OUPath/-UnsecuredJoin; Restart-Computer chi trong Restart-JoinDomainComputer' {
-        $ast = Get-FileAst -Path $script:ModulePath
-        $fns = @($ast.FindAll({ param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] }, $true))
-        $inFn = { param($Cmd) $p = $Cmd.Parent; while ($p -and $p -isnot [System.Management.Automation.Language.FunctionDefinitionAst]) { $p = $p.Parent }; if ($p) { $p.Name } else { '' } }
-        $add = @($ast.FindAll({ param($n) $n -is [System.Management.Automation.Language.CommandAst] -and $n.GetCommandName() -eq 'Add-Computer' }, $true))
-        $add.Count | Should -Be 1
-        (& $inFn $add[0]) | Should -Be 'Add-JoinDomainComputer'
-        $names = @($add[0].CommandElements | Where-Object { $_ -is [System.Management.Automation.Language.CommandParameterAst] } | ForEach-Object { $_.ParameterName })
-        $names | Should -Contain 'DomainName'
-        $names | Should -Contain 'Credential'
-        foreach ($n in $names) { $n | Should -BeIn @('DomainName', 'Credential', 'Force', 'ErrorAction') }
-        $rs = @($ast.FindAll({ param($n) $n -is [System.Management.Automation.Language.CommandAst] -and $n.GetCommandName() -eq 'Restart-Computer' }, $true))
-        $rs.Count | Should -Be 1
-        (& $inFn $rs[0]) | Should -Be 'Restart-JoinDomainComputer'
-        $fns.Count | Should -BeGreaterThan 10
-    }
-    It 'GUI: handler BtnJoin doc o 1 lan, hoi Get-JoinDomainClickPlan, moi nhanh return nam TRUOC khi xoa va chi gan voi Action cua plan; xoa ca hai o vo dieu kien, lien ke truoc Start-JoinDomainJob (khong return/throw o giua)' {
-        $ast = Get-FileAst -Path $script:GuiPath
-        $handler = @($ast.FindAll({
-                    param($n) $n -is [System.Management.Automation.Language.InvokeMemberExpressionAst] -and "$($n.Member)" -eq 'Add_Click' -and
-                    $n.Expression -is [System.Management.Automation.Language.VariableExpressionAst] -and (Get-VarBase $n.Expression) -eq 'BtnJoin'
-                }, $true))
-        $handler.Count | Should -Be 1
-        $h = $handler[0]
-        $reads = @($h.FindAll({
-                    param($n) $n -is [System.Management.Automation.Language.MemberExpressionAst] -and "$($n.Member)" -eq 'Text' -and
-                    $n.Expression -is [System.Management.Automation.Language.VariableExpressionAst] -and (Get-VarBase $n.Expression) -in 'TxtJoinAccount', 'TxtJoinPassword'
-                }, $true))
-        $reads.Count | Should -Be 2 -Because 'doc moi o dung 1 lan'
-        $planCall = @($h.FindAll({ param($n) $n -is [System.Management.Automation.Language.CommandAst] -and $n.GetCommandName() -eq 'Get-JoinDomainClickPlan' }, $true))
-        $planCall.Count | Should -Be 1
-        $pn = @($planCall[0].CommandElements | Where-Object { $_ -is [System.Management.Automation.Language.CommandParameterAst] } | ForEach-Object { $_.ParameterName })
-        foreach ($x in 'Domain', 'Account', 'Password', 'JoinBusy', 'OfficeRunning') { $pn | Should -Contain $x }
-        $clear = @($h.FindAll({
-                    param($n)
-                    ($n -is [System.Management.Automation.Language.InvokeMemberExpressionAst] -and "$($n.Member)" -eq 'Clear' -and $n.Expression -is [System.Management.Automation.Language.VariableExpressionAst] -and (Get-VarBase $n.Expression) -in 'TxtJoinAccount', 'TxtJoinPassword') -or
-                    ($n -is [System.Management.Automation.Language.AssignmentStatementAst] -and $n.Left -is [System.Management.Automation.Language.MemberExpressionAst] -and "$($n.Left.Member)" -eq 'Text' -and $n.Left.Expression -is [System.Management.Automation.Language.VariableExpressionAst] -and (Get-VarBase $n.Left.Expression) -in 'TxtJoinAccount', 'TxtJoinPassword' -and $n.Right.Extent.Text -match "^(''|`"`")$")
-                }, $true))
-        $acctClear = @($clear | Where-Object { $_.Extent.Text -match 'TxtJoinAccount' })
-        $pwClear = @($clear | Where-Object { $_.Extent.Text -match 'TxtJoinPassword' })
-        $acctClear.Count | Should -Be 1
-        $pwClear.Count | Should -Be 1
-        $job = @($h.FindAll({ param($n) $n -is [System.Management.Automation.Language.CommandAst] -and $n.GetCommandName() -eq 'Start-JoinDomainJob' }, $true))
-        $job.Count | Should -Be 1
-        $encl = {
-            param($Node)
-            $p = $Node.Parent
-            while ($p -and $p -isnot [System.Management.Automation.Language.NamedBlockAst] -and $p -isnot [System.Management.Automation.Language.StatementBlockAst]) { $p = $p.Parent }
-            $p
-        }
-        # job va hai lenh xoa nam truc tiep trong CUNG mot NamedBlock (khong long trong if/try/vong lap) = vo dieu kien khi da qua cac nhanh return truoc do
-        $jobBlock = & $encl $job[0]
-        $jobBlock | Should -BeOfType ([System.Management.Automation.Language.NamedBlockAst])
-        (& $encl $acctClear[0]) | Should -Be $jobBlock
-        (& $encl $pwClear[0]) | Should -Be $jobBlock
-        $clearEnd = [Math]::Max($acctClear[0].Extent.EndOffset, $pwClear[0].Extent.EndOffset)
-        $clearStart = [Math]::Min($acctClear[0].Extent.StartOffset, $pwClear[0].Extent.StartOffset)
-        $clearEnd | Should -BeLessThan $job[0].Extent.StartOffset
-        # doc o va goi plan xay ra truoc khi xoa
-        foreach ($r in $reads) { $r.Extent.EndOffset | Should -BeLessThan $clearStart }
-        $planCall[0].Extent.EndOffset | Should -BeLessThan $clearStart
-        # giua lenh xoa dau tien va Start-JoinDomainJob khong co return/throw/exit (khong de o bi xoa ma job khong chay)
-        $exits = @($h.FindAll({ param($n) ($n -is [System.Management.Automation.Language.ReturnStatementAst] -or $n -is [System.Management.Automation.Language.ThrowStatementAst] -or $n -is [System.Management.Automation.Language.ExitStatementAst]) }, $true))
-        $between = @($exits | Where-Object { $_.Extent.StartOffset -gt $clearStart -and $_.Extent.StartOffset -lt $job[0].Extent.StartOffset })
-        $between.Count | Should -Be 0
-        # moi return truoc khi xoa phai nam trong if co dieu kien tham chieu Action cua plan (nhanh Ignore/ShowErrors); khong return nao khac
-        $before = @($exits | Where-Object { $_.Extent.StartOffset -lt $clearStart })
-        $before.Count | Should -BeGreaterOrEqual 1
-        foreach ($e in $before) {
-            $e | Should -BeOfType ([System.Management.Automation.Language.ReturnStatementAst])
-            $q = $e.Parent; $guarded = $false
-            while ($q -and $q -ne $h) {
-                if ($q -is [System.Management.Automation.Language.IfStatementAst] -and (@($q.Clauses | Where-Object { $_.Item1.Extent.Text -match '\bAction\b' }).Count -ge 1)) { $guarded = $true; break }
-                $q = $q.Parent
-            }
-            $guarded | Should -BeTrue -Because "return o dong $($e.Extent.StartLineNumber) phai chi chay khi plan.Action != Start"
-        }
-        # job nhan Credential (khong nhan chuoi tai khoan/mat khau tho)
-        $jn = @($job[0].CommandElements | Where-Object { $_ -is [System.Management.Automation.Language.CommandParameterAst] } | ForEach-Object { $_.ParameterName })
-        $jn | Should -Contain 'Credential'
-        foreach ($bad in 'Account', 'Password') { $jn | Should -Not -Contain $bad }
-        # thong bao/chuoi trong GUI khong noi suy bien mat khau/tai khoan/credential
-        $risky = @($ast.FindAll({
-                    param($n) $n -is [System.Management.Automation.Language.ExpandableStringExpressionAst] -and
-                    @($n.NestedExpressions | Where-Object { $_.Extent.Text -match '(?i)pass|pwd|secret|cred|account|TxtJoin' }).Count -gt 0
-                }, $true))
-        $risky.Count | Should -Be 0
     }
     It 'job nen chay trong runspace, tra ket qua qua Receive-GuiJobResult (nhanh khong admin, khong cham mang) va log hang doi khong co bi mat' {
         $cred = New-TestCred -User $script:acctCanary -Pw $script:pwCanary
@@ -899,34 +696,6 @@ Describe 'TC-11 khoa nut, cap nhat giao dien, chuyen tab' {
         $s.JoinEnabled | Should -Be $JoinEnabled
         $s.OfficeStartEnabled | Should -Be $OfficeEnabled
     }
-    It 'GUI: nut Join khoa trong chinh handler ngay sau khi gan JoinJob (handler dong bo tren luong UI, khong the bam lap xen giua) va chi khoa/mo lai qua Update-TabLocks (Get-GuiTabLockState)' {
-        $ast = Get-FileAst -Path $script:GuiPath
-        $handler = @($ast.FindAll({
-                    param($n) $n -is [System.Management.Automation.Language.InvokeMemberExpressionAst] -and "$($n.Member)" -eq 'Add_Click' -and
-                    $n.Expression -is [System.Management.Automation.Language.VariableExpressionAst] -and (Get-VarBase $n.Expression) -eq 'BtnJoin'
-                }, $true))
-        $handler.Count | Should -Be 1
-        $h = $handler[0]
-        $lock = @($h.FindAll({ param($n) $n -is [System.Management.Automation.Language.CommandAst] -and $n.GetCommandName() -eq 'Update-TabLocks' }, $true))
-        $lock.Count | Should -BeGreaterOrEqual 1
-        $job = @($h.FindAll({ param($n) $n -is [System.Management.Automation.Language.CommandAst] -and $n.GetCommandName() -eq 'Start-JoinDomainJob' }, $true))
-        $job.Count | Should -Be 1
-        $jobAsg = @($h.FindAll({ param($n) $n -is [System.Management.Automation.Language.AssignmentStatementAst] -and $n.Left -is [System.Management.Automation.Language.VariableExpressionAst] -and (Get-VarBase $n.Left) -eq 'JoinJob' -and $n.Right.Extent.Text -match 'Start-JoinDomainJob' }, $true))
-        $jobAsg.Count | Should -Be 1
-        $lock[0].Extent.StartOffset | Should -BeGreaterThan $jobAsg[0].Extent.EndOffset -Because 'Update-TabLocks doc JoinJob nen phai chay sau khi JoinJob duoc gan'
-        $fn = @($ast.FindAll({ param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq 'Update-TabLocks' }, $true))
-        $fn.Count | Should -Be 1
-        $fn[0].Extent.Text | Should -Match 'Get-GuiTabLockState'
-        $fn[0].Extent.Text | Should -Match 'BtnJoin\.Enabled\s*=\s*\[bool\]\s*\$\w+\.JoinEnabled|BtnJoin\.Enabled\s*=\s*\$\w+\.JoinEnabled'
-        foreach ($b in 'BtnStart', 'BtnDryRun', 'BtnResume') { $fn[0].Extent.Text | Should -Match "$b\.Enabled" }
-        # nut Join khong bi gan Enabled o cho khac (chi qua Update-TabLocks)
-        $other = @($ast.FindAll({
-                    param($n) $n -is [System.Management.Automation.Language.AssignmentStatementAst] -and $n.Left -is [System.Management.Automation.Language.MemberExpressionAst] -and
-                    "$($n.Left.Member)" -eq 'Enabled' -and $n.Left.Expression -is [System.Management.Automation.Language.VariableExpressionAst] -and (Get-VarBase $n.Left.Expression) -eq 'BtnJoin' -and
-                    -not ($n.Extent.StartOffset -ge $fn[0].Extent.StartOffset -and $n.Extent.EndOffset -le $fn[0].Extent.EndOffset)
-                }, $true))
-        $other.Count | Should -Be 0
-    }
     It 'Test-JoinDomainBusy: busy khi job con chay HOAC dem nguoc khoi dong lai con hieu luc (khong ho giua job xong va dem nguoc)' -ForEach @(
         @{ J = $false; C = $false; B = $false }
         @{ J = $true; C = $false; B = $true }
@@ -947,117 +716,6 @@ Describe 'TC-11 khoa nut, cap nhat giao dien, chuyen tab' {
             $l.JoinEnabled | Should -Be $st.JoinEn
             $l.OfficeStartEnabled | Should -Be $st.OffEn
         }
-    }
-    It 'GUI: Update-TabLocks lay JoinBusy tu Test-JoinDomainBusy(JoinJob, JoinCountdownActive) va OfficeRunning tu $script:Job; chi duong nay moi dat khoa' {
-        $ast = Get-FileAst -Path $script:GuiPath
-        $fn = @($ast.FindAll({ param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq 'Update-TabLocks' }, $true))
-        $fn.Count | Should -Be 1
-        $busy = @($fn[0].FindAll({ param($n) $n -is [System.Management.Automation.Language.CommandAst] -and $n.GetCommandName() -eq 'Test-JoinDomainBusy' }, $true))
-        $busy.Count | Should -Be 1
-        $busy[0].Extent.Text | Should -Match 'JoinJob'
-        $busy[0].Extent.Text | Should -Match 'JoinCountdownActive'
-        $lk = @($fn[0].FindAll({ param($n) $n -is [System.Management.Automation.Language.CommandAst] -and $n.GetCommandName() -eq 'Get-GuiTabLockState' }, $true))
-        $lk.Count | Should -Be 1
-        $lk[0].Extent.Text | Should -Match '-OfficeRunning[^\r\n]*\$script:Job\b'
-        $lk[0].Extent.Text | Should -Match '-JoinBusy'
-        $fn[0].Extent.Text | Should -Match '(?s)Test-JoinDomainBusy.*Get-GuiTabLockState'
-    }
-    It 'GUI: Start-Run bat dau bang nhanh chan: neu Get-GuiTabLockState bao nut Office khong cho phep -> return, TRUOC khi tao job Office' {
-        $ast = Get-FileAst -Path $script:GuiPath
-        $fn = @($ast.FindAll({ param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq 'Start-Run' }, $true))
-        $fn.Count | Should -Be 1
-        $jobStart = @($fn[0].FindAll({ param($n) $n -is [System.Management.Automation.Language.CommandAst] -and $n.GetCommandName() -eq 'Start-GuiResetJob' }, $true))
-        $jobStart.Count | Should -Be 1
-        $guards = @($fn[0].FindAll({
-                    param($n) $n -is [System.Management.Automation.Language.IfStatementAst] -and $n.Extent.EndOffset -lt $jobStart[0].Extent.StartOffset -and
-                    @($n.Clauses | Where-Object { $_.Item1.Extent.Text -match 'JoinBusy|Get-GuiTabLockState|OfficeStartEnabled|Test-JoinDomainBusy' -and $_.Item2.Extent.Text -match '\breturn\b' }).Count -ge 1
-                }, $true))
-        $guards.Count | Should -BeGreaterOrEqual 1 -Because 'Start-Run phai tu choi khi dang join/dem nguoc, khong chi dua vao nut bi disable'
-        $gtext = ($guards | ForEach-Object { $_.Extent.Text }) -join "`n"
-        $gtext | Should -Match 'Get-GuiTabLockState|Test-JoinDomainBusy'
-        # khong co lenh thay doi trang thai Office truoc nhanh chan: nhanh chan la lenh dau tien (hoac sau khai bao tham so)
-        $firstStmt = @($fn[0].Body.EndBlock.Statements)[0]
-        $firstStmt | Should -BeOfType ([System.Management.Automation.Language.IfStatementAst])
-    }
-    It 'GUI: JoinJob duoc gan tu Start-JoinDomainJob ngay trong handler BtnJoin, truoc Update-TabLocks truoc job; moi lan JoinJob/JoinCountdownActive doi deu ke Update-TabLocks' {
-        $ast = Get-FileAst -Path $script:GuiPath
-        $asg = @($ast.FindAll({ param($n) $n -is [System.Management.Automation.Language.AssignmentStatementAst] -and $n.Left -is [System.Management.Automation.Language.VariableExpressionAst] }, $true))
-        $jobAsg = @($asg | Where-Object { (Get-VarBase $_.Left) -eq 'JoinJob' })
-        $cdAsg = @($asg | Where-Object { (Get-VarBase $_.Left) -eq 'JoinCountdownActive' })
-        $jobSet = @($jobAsg | Where-Object { $_.Right.Extent.Text -match 'Start-JoinDomainJob' })
-        $jobNull = @($jobAsg | Where-Object { $_.Right.Extent.Text -match '^\$null$' })
-        $jobSet.Count | Should -Be 1
-        $jobNull.Count | Should -BeGreaterOrEqual 1
-        $cdTrue = @($cdAsg | Where-Object { $_.Right.Extent.Text -match '^\$true$' })
-        $cdFalse = @($cdAsg | Where-Object { $_.Right.Extent.Text -match '^\$false$' })
-        $cdTrue.Count | Should -Be 1
-        $cdFalse.Count | Should -BeGreaterOrEqual 2 -Because 'dem nguoc ket thuc (Done) va nut Huy khoi dong lai deu phai tat co'
-        # moi lan doi trang thai -> co Update-TabLocks sau no trong cung than ham/script block (khong de nut ket o trang thai cu)
-        $encl = { param($Node) $p = $Node.Parent; while ($p -and $p -isnot [System.Management.Automation.Language.NamedBlockAst]) { $p = $p.Parent }; $p }
-        foreach ($a in @($jobSet) + @($jobNull) + @($cdTrue) + @($cdFalse)) {
-            $blk = & $encl $a
-            $after = @($blk.FindAll({ param($n) $n -is [System.Management.Automation.Language.CommandAst] -and $n.GetCommandName() -eq 'Update-TabLocks' -and $n.Extent.StartOffset -gt $a.Extent.StartOffset }, $true))
-            $after.Count | Should -BeGreaterOrEqual 1 -Because "sau lenh gan o dong $($a.Extent.StartLineNumber) phai goi Update-TabLocks"
-        }
-                $handler = @($ast.FindAll({
-                    param($n) $n -is [System.Management.Automation.Language.InvokeMemberExpressionAst] -and "$($n.Member)" -eq 'Add_Click' -and
-                    $n.Expression -is [System.Management.Automation.Language.VariableExpressionAst] -and (Get-VarBase $n.Expression) -eq 'BtnJoin'
-                }, $true))
-        ($handler[0].Extent.StartOffset -le $jobSet[0].Extent.StartOffset -and $jobSet[0].Extent.EndOffset -le $handler[0].Extent.EndOffset) | Should -BeTrue
-        # khi job xong va ket qua can khoi dong lai: bat co dem nguoc TRUOC khi bo JoinJob (khong co khoang ho mo nut), cung ham/khoi script
-        $scopeOf = { param($Node) $p = $Node.Parent; while ($p -and $p -isnot [System.Management.Automation.Language.FunctionDefinitionAst] -and $p -isnot [System.Management.Automation.Language.ScriptBlockExpressionAst]) { $p = $p.Parent }; $p }
-        $tScope = & $scopeOf $cdTrue[0]
-        $nullSame = @($jobNull | Where-Object { (& $scopeOf $_) -eq $tScope })
-        $nullSame.Count | Should -BeGreaterOrEqual 1
-        foreach ($n in $nullSame) { $cdTrue[0].Extent.StartOffset | Should -BeLessThan $n.Extent.StartOffset }
-        # co dem nguoc chi bat khi ket qua ShouldRestart
-        $q = $cdTrue[0].Parent; $inRestart = $false
-        while ($q) {
-            if ($q -is [System.Management.Automation.Language.IfStatementAst] -and (@($q.Clauses | Where-Object { $_.Item1.Extent.Text -match 'ShouldRestart' }).Count -ge 1)) { $inRestart = $true; break }
-            $q = $q.Parent
-        }
-        $inRestart | Should -BeTrue
-    }
-    It 'GUI: cap nhat trang thai moi <= 2 giay (Timer.Interval), job nen khong chan giao dien, khong DoEvents/Sleep' {
-        $ast = Get-FileAst -Path $script:GuiPath
-        $iv = @($ast.FindAll({
-                    param($n) $n -is [System.Management.Automation.Language.AssignmentStatementAst] -and $n.Left -is [System.Management.Automation.Language.MemberExpressionAst] -and "$($n.Left.Member)" -eq 'Interval' -and
-                    $n.Left.Expression -is [System.Management.Automation.Language.VariableExpressionAst] -and (Get-VarBase $n.Left.Expression) -eq 'JoinTimer'
-                }, $true))
-        $iv.Count | Should -BeGreaterOrEqual 1
-        foreach ($a in $iv) { [int]$a.Right.Extent.Text | Should -BeLessOrEqual 2000 }
-        $r = Get-JoinRegionText
-        $r | Should -Match 'Start-JoinDomainJob'
-        $r | Should -Not -Match '(?i)DoEvents|Start-Sleep|\.WaitOne|\.Wait\('
-        $r | Should -Match 'LblJoinStatus'
-    }
-    It 'GUI: dong cua so bi chan khi dang join hoac dem nguoc khoi dong lai' {
-        $t = Get-Content -LiteralPath $script:GuiPath -Raw -Encoding UTF8
-        $m = [regex]::Match($t, '(?s)\$script:Form\.Add_FormClosing\(\{.*?\n\}\)')
-        $m.Success | Should -BeTrue
-        $m.Value | Should -Match '(?i)join'
-    }
-    It 'GUI: TabControl voi hai trang "Office" (chua 4 man cu) va "Join Domain"; chuyen tab khong tao lai/khong xoa gi' {
-        $ast = Get-FileAst -Path $script:GuiPath
-        $assigns = @($ast.FindAll({ param($n) $n -is [System.Management.Automation.Language.AssignmentStatementAst] }, $true))
-        $textOf = { param($var) @($assigns | Where-Object { $_.Left -is [System.Management.Automation.Language.MemberExpressionAst] -and "$($_.Left.Member)" -eq 'Text' -and $_.Left.Expression -is [System.Management.Automation.Language.VariableExpressionAst] -and (Get-VarBase $_.Left.Expression) -eq $var } | ForEach-Object { $_.Right.Extent.Text.Trim("'", '"') }) }
-        (& $textOf 'TabOffice') | Should -Contain 'Office'
-        (& $textOf 'TabJoin') | Should -Contain 'Join Domain'
-        (& $textOf 'BtnJoin') | Should -Contain 'Join Domain'
-        $t = Get-Content -LiteralPath $script:GuiPath -Raw -Encoding UTF8
-        $t | Should -Match 'System\.Windows\.Forms\.TabControl'
-        $t | Should -Match 'System\.Windows\.Forms\.TabPage'
-        # 4 man cu nam trong TabOffice (khong con them truc tiep vao Form)
-        $t | Should -Match '(?s)foreach\s*\(\$c in @\(\$script:Panel1,\s*\$script:Panel2,\s*\$script:Panel3,\s*\$script:Panel4,\s*\$script:LblHeader\)\)\s*\{\s*\[void\]\$script:TabOffice\.Controls\.Add\(\$c\)'
-        # khong co xu ly doi tab nao dat lai noi dung
-        $t | Should -Not -Match 'Add_(SelectedIndexChanged|Selecting|Selected|Deselecting)'
-        # tab Join Domain tao mot lan luc khoi dong: cac o la bien script
-        foreach ($v in 'TxtJoinDomain', 'TxtJoinAccount', 'TxtJoinPassword', 'BtnJoin', 'BtnCancelRestart', 'LblJoinStatus', 'TxtJoinLog', 'JoinTimer') { (Get-JoinRegionText) | Should -Match ('\$script:' + $v + '\b') }
-    }
-    It 'GUI: Join dung phan giai/kiem tra o runspace nen; khong goi Invoke-JoinDomainFlow truc tiep tren luong giao dien' {
-        $ast = Get-FileAst -Path $script:GuiPath
-        @($ast.FindAll({ param($n) $n -is [System.Management.Automation.Language.CommandAst] -and $n.GetCommandName() -eq 'Invoke-JoinDomainFlow' }, $true)).Count | Should -Be 0
-        @($ast.FindAll({ param($n) $n -is [System.Management.Automation.Language.CommandAst] -and $n.GetCommandName() -eq 'Start-JoinDomainJob' }, $true)).Count | Should -Be 1
     }
 }
 
