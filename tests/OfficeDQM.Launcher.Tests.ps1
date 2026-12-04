@@ -440,7 +440,7 @@ Describe 'TC-8 GUI lay gia tri ban dau tu Get-GuiKmsDefaults; loi KMS khong doi'
         $text = [IO.File]::ReadAllText($script:CorePath).Replace("`r", '')
         $sha = [Security.Cryptography.SHA256]::Create()
         $hash = -join ($sha.ComputeHash([Text.Encoding]::UTF8.GetBytes($text)) | ForEach-Object { $_.ToString('x2') })
-        $hash | Should -Be 'd3df90ddbac90554eab7ee8a519cddaf087e020ab322f39ab4ae84c6adfa5086'
+        $hash | Should -Be 'd3aeb13f45b2458fafaca3c1451df13a446b7744cc15ed1af25464f8af8138c2'
     }
 }
 

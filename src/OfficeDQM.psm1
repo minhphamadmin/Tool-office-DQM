@@ -566,6 +566,8 @@ function Expand-OdtPackage {
     $pkgSize = (Get-Item -LiteralPath $Package).Length
     $maxTry = 2
     $lastReason = ''
+    $lastTarget = $Dir
+    $lastHasExe = $false
     for ($try = 1; $try -le $maxTry; $try++) {
         $target = if ($try -eq 1) { $Dir } else { '{0}_{1}' -f $Dir, $try }
         if (Test-Path -LiteralPath $target) { Remove-Item -LiteralPath $target -Recurse -Force -ErrorAction SilentlyContinue }
@@ -579,6 +581,8 @@ function Expand-OdtPackage {
         }
         $exe = Join-Path $target 'setup.exe'
         $hasExe = Test-Path -LiteralPath $exe
+        $lastTarget = $target
+        $lastHasExe = $hasExe
         $exitKnown = $null -ne $r.ExitCode
         if ($hasExe -and -not $r.TimedOut -and (-not $exitKnown -or $r.ExitCode -eq 0)) {
             if (-not $exitKnown) { Write-DqmLog "Khong doc duoc exit code nhung da co $exe nen coi la giai nen xong (se kiem chu ky)." 'WARN' }
@@ -593,7 +597,7 @@ function Expand-OdtPackage {
             Start-Sleep -Seconds 3
         }
     }
-    throw "Giai nen ODT that bai sau $maxTry lan ($lastReason). Goi: '$Package' ($pkgSize byte). Xem cac dong [ERROR] o tren; co the do antivirus/Defender."
+    throw "Giai nen ODT that bai sau $maxTry lan ($lastReason). Goi: '$Package' ($pkgSize byte); thu muc dich '$lastTarget' ($(if ($lastHasExe) { 'co setup.exe' } else { 'khong co setup.exe' })). Xem cac dong [ERROR] o tren; co the do antivirus/Defender."
 }
 
 #endregion
