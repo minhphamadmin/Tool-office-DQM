@@ -10,7 +10,7 @@
 # (3) cac "mau co loi" (mutant) gieo dung 4 loi QA da neu + vai loi khac, moi mau phai bi bo kiem bat do (chung minh test do khi sai):
 #   TC-6  seam co dinh 2500 ms (khong ton trong ngan sach con lai)      -> Fault Fixed2500 / NotShrinking / NoBudgetCheck ...
 #   TC-7  return chan duong Start                                        -> Fault ReturnBlocksStart
-#   TC-11 bo ket qua Test-JoinDomainBusy (dem nguoc khong khoa)          -> Fault IgnoreCountdownBusy
+#   TC-11 bo ket qua Get-RefBusy (dem nguoc khong khoa)          -> Fault IgnoreCountdownBusy
 #   TC-11 Update (trang thai khoa) tinh truoc return, bi cu                -> Fault StaleLock (Click va Step)
 BeforeAll {
     $script:Root = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
@@ -37,6 +37,57 @@ BeforeAll {
         Mock Start-Process -ModuleName $script:M { }
     }
     function New-FakeClock { [pscustomobject]@{ T = [datetime]::SpecifyKind([datetime]'2026-12-04T08:00:00', [DateTimeKind]::Utc) } }
+
+    # ------------------------------------------------------------------------------------------------
+    # Ham tham chieu TU CHUA (khong goi ham nao cua mo-dun san pham) de bo kiem + mau dung + mau loi chay duoc ca khi
+    # chua co mo-dun (RED) va chung minh tung mau loi bi bat doc lap voi ma san pham. Ten co tien to Ref/Test.
+    # ------------------------------------------------------------------------------------------------
+    function New-TestSession { [pscustomobject]@{ Job = $null; CountdownActive = $false; CountdownStartedAt = $null; Status = ''; Pending = $false } }
+    function Get-RefBusy { param([bool]$JobRunning, [bool]$CountdownActive) [bool]($JobRunning -or $CountdownActive) }
+    function Get-RefLock {
+        param($Session, [bool]$OfficeRunning)
+        $busy = Get-RefBusy -JobRunning ($null -ne $Session.Job) -CountdownActive ([bool]$Session.CountdownActive)
+        [pscustomobject]@{ Busy = $busy; JoinEnabled = (-not $busy -and -not $OfficeRunning); OfficeStartEnabled = (-not $busy); CanClose = (-not $busy); ShowCancelRestart = [bool]$Session.CountdownActive }
+    }
+    function Get-RefInputErrors {
+        param($Domain, $Account, $Password)
+        $e = New-Object System.Collections.Generic.List[string]
+        $label = '[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?'
+        $dom = "^$label(\.$label)*$"
+        $d = [string]$Domain
+        if ([string]::IsNullOrWhiteSpace($d)) { $e.Add('Chưa nhập tên domain.') } elseif ($d.Trim() -notmatch $dom) { $e.Add('Tên domain không hợp lệ.') }
+        $a = [string]$Account
+        if ([string]::IsNullOrWhiteSpace($a)) { $e.Add('Chưa nhập tài khoản.') }
+        elseif ($a -notmatch '^[^\\@\s]+\\[^\\@\s]+$' -and $a -notmatch '^[^\\@\s]+@[^\\@\s]+$') { $e.Add('Tài khoản sai định dạng (dùng DOMAIN\user hoặc user@domain).') }
+        if ([string]::IsNullOrWhiteSpace([string]$Password)) { $e.Add('Chưa nhập mật khẩu.') }
+        $e.ToArray()
+    }
+    function Get-RefClickPlan {
+        param($Domain, $Account, $Password, [bool]$JoinBusy, [bool]$OfficeRunning)
+        if ($JoinBusy -or $OfficeRunning) { return [pscustomobject]@{ Action = 'Ignore'; Message = ''; Errors = @() } }
+        $errs = @(Get-RefInputErrors $Domain $Account $Password)
+        if ($errs.Count -gt 0) { return [pscustomobject]@{ Action = 'ShowErrors'; Message = [string]$errs[0]; Errors = $errs } }
+        [pscustomobject]@{ Action = 'Start'; Message = ''; Errors = @() }
+    }
+    function ConvertTo-RefCredential {
+        param([string]$Account, [string]$Password)
+        $ss = New-Object System.Security.SecureString
+        foreach ($ch in $Password.ToCharArray()) { $ss.AppendChar($ch) }
+        $ss.MakeReadOnly()
+        New-Object System.Management.Automation.PSCredential($Account, $ss)
+    }
+    function Get-RefConfirmSpec { param([string]$Text) [pscustomobject]@{ Text = $Text; Title = 'Xác nhận vào domain'; Buttons = 'OKCancel'; DefaultButton = 'Button2' } }
+    function ConvertTo-RefConfirmAnswer { param($DialogResult) [bool]("$DialogResult" -ceq 'OK') }
+    function Get-RefCountdown {
+        param([double]$ElapsedSeconds)
+        $done = ($ElapsedSeconds -ge 15)
+        [pscustomobject]@{ Done = $done; Remaining = $(if ($done) { 0 } else { [int][Math]::Ceiling(15.0 - $ElapsedSeconds) }) }
+    }
+    function Invoke-RefRestart {
+        param([scriptblock]$Restart)
+        try { & $Restart; [pscustomobject]@{ Success = $true; Message = 'Đang khởi động lại máy...' } }
+        catch { [pscustomobject]@{ Success = $false; Message = 'Máy đã vào domain nhưng chưa khởi động lại được, hãy khởi động lại thủ công.' } }
+    }
 
     # ------------------------------------------------------------------------------------------------
     # TC-6: bo kiem ngan sach thoi gian cua Test-JoinDomainReachable (seam Resolve/Tcp/Now + dong ho gia)
@@ -188,7 +239,8 @@ BeforeAll {
         foreach ($sec in $Secrets) { if ($shown.Contains($sec)) { $V.Add("${Tag}: thong bao cho nguoi dung chua bi mat '$sec'") } }
     }
     function Get-ClickViolations {
-        param([scriptblock]$Impl)
+        param([scriptblock]$Impl, [scriptblock]$ErrFn)
+        if (-not $ErrFn) { $ErrFn = { param($D, $A, $P) Get-RefInputErrors $D $A $P } }
         $v = New-Object System.Collections.Generic.List[string]
         $pw = 'Pw ' + [guid]::NewGuid().ToString('N')
         $user = 'u' + [guid]::NewGuid().ToString('N').Substring(0, 8)
@@ -196,12 +248,12 @@ BeforeAll {
         $secrets = @($pw, $user)
 
         # C1: hop le (DOMAIN\user), ranh -> xoa o ROI MOI tao job; job nhan PSCredential dung; khoa nut ngay
-        $rig = New-ClickRig; $s = New-JoinDomainSession
+        $rig = New-ClickRig; $s = New-TestSession
         Test-OneClick $Impl $v 'C1' $rig $s ' corp.example.local ' $acct $pw $false @{ Action = 'Start'; Calls = @('clear', 'start'); Started = $true; Join = $false; OfficeStart = $false; Close = $false; JobIsRig = $true; Message = $true; StartDomain = 'corp.example.local' } $secrets
         # C8: bam lai ngay khi job dang chay -> bo qua, khong tao job thu hai, khong xoa them
         Test-OneClick $Impl $v 'C8' $rig $s 'corp.example.local' $acct $pw $false @{ Action = 'Ignore'; Calls = @('clear', 'start'); Started = $false; Join = $false; OfficeStart = $false; Close = $false; JobIsRig = $true } $secrets
         # C2: hop le (user@domain)
-        $rig = New-ClickRig; $s = New-JoinDomainSession
+        $rig = New-ClickRig; $s = New-TestSession
         Test-OneClick $Impl $v 'C2' $rig $s 'corp.local' "$user@corp.local" ' a b ' $false @{ Action = 'Start'; Calls = @('clear', 'start'); Started = $true; Join = $false; OfficeStart = $false; Close = $false; JobIsRig = $true; Message = $true; StartDomain = 'corp.local' } @(' a b ', $user)
 
         # C3: dau vao sai -> ShowErrors (thong bao = loi dau), KHONG xoa o, KHONG tao job, nut van mo
@@ -213,21 +265,21 @@ BeforeAll {
             @{ D = 'corp local!'; A = $acct; P = $pw; Why = 'ten domain sai' }
         )
         foreach ($c in $cases) {
-            $rig = New-ClickRig; $s = New-JoinDomainSession
-            $first = @(Get-JoinDomainInputErrors -Domain $c.D -Account $c.A -Password $c.P)[0]
+            $rig = New-ClickRig; $s = New-TestSession
+            $first = @(& $ErrFn $c.D $c.A $c.P)[0]
             Test-OneClick $Impl $v "C3($($c.Why))" $rig $s $c.D $c.A $c.P $false @{ Action = 'ShowErrors'; Calls = @(); Started = $false; Join = $true; OfficeStart = $true; Close = $true; JobNull = $true; Message = $true; ExactMessage = $first; Errors = $true } $secrets
         }
         # C4: dang join (job con) -> Ignore
-        $rig = New-ClickRig; $s = New-JoinDomainSession; $s.Job = [pscustomobject]@{ Id = 'dang-chay' }
+        $rig = New-ClickRig; $s = New-TestSession; $s.Job = [pscustomobject]@{ Id = 'dang-chay' }
         Test-OneClick $Impl $v 'C4' $rig $s 'corp.local' $acct $pw $false @{ Action = 'Ignore'; Calls = @(); Started = $false; Join = $false; OfficeStart = $false; Close = $false; JobUnchanged = $true } $secrets
         # C5: chi dang dem nguoc khoi dong lai (job da xong) -> Ignore (khong ho giua job xong va khoi dong lai)
-        $rig = New-ClickRig; $s = New-JoinDomainSession; $s.CountdownActive = $true
+        $rig = New-ClickRig; $s = New-TestSession; $s.CountdownActive = $true
         Test-OneClick $Impl $v 'C5' $rig $s 'corp.local' $acct $pw $false @{ Action = 'Ignore'; Calls = @(); Started = $false; Join = $false; OfficeStart = $false; Close = $false; JobNull = $true } $secrets
         # C6: dang chay tac vu Office -> Ignore; nut Join khoa nhung nut Office khong bi khoa boi Join
-        $rig = New-ClickRig; $s = New-JoinDomainSession
+        $rig = New-ClickRig; $s = New-TestSession
         Test-OneClick $Impl $v 'C6' $rig $s 'corp.local' $acct $pw $true @{ Action = 'Ignore'; Calls = @(); Started = $false; Join = $false; OfficeStart = $true; Close = $true; JobNull = $true } $secrets
         # C7: tao job loi (ngoai le chua bi mat) -> StartFailed, thong bao khong lo bi mat, khong co job, nut mo lai
-        $rig = New-ClickRig; $rig.Rec.Throw = "khong tao duoc job cho $acct mat khau $pw"; $s = New-JoinDomainSession
+        $rig = New-ClickRig; $rig.Rec.Throw = "khong tao duoc job cho $acct mat khau $pw"; $s = New-TestSession
         Test-OneClick $Impl $v 'C7' $rig $s 'corp.local' $acct $pw $false @{ Action = 'StartFailed'; Calls = @('clear', 'start'); Started = $false; Join = $true; OfficeStart = $true; Close = $true; JobNull = $true; Message = $true } $secrets
         , $v
     }
@@ -236,9 +288,9 @@ BeforeAll {
         $s = $A.Session; $seams = $A.Seams; $office = [bool]$A.OfficeRunning
         $cd = [bool]$s.CountdownActive
         if ($Fault -eq 'IgnoreCountdownBusy') { $cd = $false }
-        $busy = if ($Fault -eq 'IgnoreBusyEntirely') { $false } else { Test-JoinDomainBusy -JobRunning ($null -ne $s.Job) -CountdownActive $cd }
-        $plan = Get-JoinDomainClickPlan -Domain $A.Domain -Account $A.Account -Password $A.Password -JoinBusy $busy -OfficeRunning $office
-        $lock = Get-JoinDomainLock -Session $s -OfficeRunning $office
+        $busy = if ($Fault -eq 'IgnoreBusyEntirely') { $false } else { Get-RefBusy -JobRunning ($null -ne $s.Job) -CountdownActive $cd }
+        $plan = Get-RefClickPlan -Domain $A.Domain -Account $A.Account -Password $A.Password -JoinBusy $busy -OfficeRunning $office
+        $lock = Get-RefLock -Session $s -OfficeRunning $office
         $action = [string]$plan.Action; $started = $false; $message = ''
         if ($action -eq 'ShowErrors') {
             $message = [string]$plan.Message
@@ -246,7 +298,7 @@ BeforeAll {
         }
         elseif ($action -eq 'Start') {
             if ($Fault -eq 'ReturnBlocksStart') { return [pscustomobject]@{ Action = 'Start'; Started = $false; Message = 'x'; Errors = @(); Lock = $lock } }
-            $cred = ConvertTo-JoinDomainCredential -Account $A.Account -Password $A.Password
+            $cred = ConvertTo-RefCredential -Account $A.Account -Password $A.Password
             if ($Fault -ne 'NoClear' -and $Fault -ne 'ClearAfterStart') { & $seams.ClearInputs }
             try {
                 $s.Job = & $seams.StartJob -Domain $A.Domain -Credential $cred -IsAdministrator ([bool]$A.IsAdministrator)
@@ -259,7 +311,7 @@ BeforeAll {
             }
             if ($Fault -eq 'ClearAfterStart') { & $seams.ClearInputs }
         }
-        if ($Fault -ne 'StaleLock') { $lock = Get-JoinDomainLock -Session $s -OfficeRunning $office }
+        if ($Fault -ne 'StaleLock') { $lock = Get-RefLock -Session $s -OfficeRunning $office }
         [pscustomobject]@{ Action = $action; Started = $started; Message = $message; Errors = @($plan.Errors); Lock = $lock }
     }
 
@@ -306,7 +358,7 @@ BeforeAll {
     # Dua phien den luc job vua xong va dem nguoc vua bat (tra ve rig + session + ket qua Step do).
     function Start-CountdownRig {
         param($Impl, $V, [string]$Tag)
-        $rig = New-StepRig; $s = New-JoinDomainSession; $s.Job = $rig.Job
+        $rig = New-StepRig; $s = New-TestSession; $s.Job = $rig.Job
         $rig.Done = $true
         $r = Invoke-StepOnce $Impl $rig $s
         [pscustomobject]@{ Rig = $rig; Session = $s; R = $r }
@@ -316,7 +368,7 @@ BeforeAll {
         $v = New-Object System.Collections.Generic.List[string]
 
         # L1: job dang chay -> khoa het, chua nhan ket qua, log hang doi duoc chuyen len, trang thai khong rong
-        $rig = New-StepRig; $s = New-JoinDomainSession; $s.Job = $rig.Job
+        $rig = New-StepRig; $s = New-TestSession; $s.Job = $rig.Job
         $rig.Queue.Add([pscustomobject]@{ Level = 'Info'; Message = 'Đang kiểm tra kết nối domain' })
         $r = $null
         try { $r = Invoke-StepOnce $Impl $rig $s } catch { $v.Add("L1: nem loi: $($_.Exception.Message)") }
@@ -372,7 +424,7 @@ BeforeAll {
 
         # L5/L6: moi ket qua KHONG can khoi dong lai -> mo nut ngay, khong dem nguoc, khong bao gio khoi dong lai
         foreach ($oc in 'JoinFailed', 'Cancelled', 'InvalidInput', 'NotAdmin', 'AlreadyInDomain', 'OtherDomain', 'Unreachable', 'StateUnknown') {
-            $rig = New-StepRig; $s = New-JoinDomainSession; $s.Job = $rig.Job
+            $rig = New-StepRig; $s = New-TestSession; $s.Job = $rig.Job
             $rig.Result = [pscustomobject]@{ Outcome = $oc; Message = "Ket qua $oc de hieu."; Joined = $false; ShouldRestart = $false }
             $rig.Done = $true
             $r = Invoke-StepOnce $Impl $rig $s
@@ -401,7 +453,7 @@ BeforeAll {
 
         # L8: job hong (ErrorMessage hoac Receive nem loi) -> mo nut, khong dem nguoc, khong in nguyen van loi (co the chua bi mat)
         foreach ($mode in 'ErrorMessage', 'ReceiveThrows') {
-            $rig = New-StepRig; $s = New-JoinDomainSession; $s.Job = $rig.Job
+            $rig = New-StepRig; $s = New-TestSession; $s.Job = $rig.Job
             $rig.Result = $null; $rig.Done = $true
             if ($mode -eq 'ErrorMessage') { $rig.ErrorMessage = 'sap runspace CANARY-LOI-NEN' } else { $rig.ReceiveThrows = $true }
             $r = $null
@@ -415,7 +467,7 @@ BeforeAll {
         }
 
         # L9: Close nem loi nhung ket qua can khoi dong lai -> van khong ho: dem nguoc bat, job null, khoa
-        $rig = New-StepRig; $s = New-JoinDomainSession; $s.Job = $rig.Job
+        $rig = New-StepRig; $s = New-TestSession; $s.Job = $rig.Job
         $rig.Done = $true; $rig.CloseThrows = $true
         $r = $null
         try { $r = Invoke-StepOnce $Impl $rig $s } catch { $v.Add("L9: nem loi: $($_.Exception.Message)") }
@@ -430,7 +482,7 @@ BeforeAll {
                 @{ Name = 'OK'; Ret = 'OK'; Throws = $false; Want = $true }, @{ Name = 'Cancel'; Ret = 'Cancel'; Throws = $false; Want = $false },
                 @{ Name = 'Yes'; Ret = 'Yes'; Throws = $false; Want = $false }, @{ Name = 'null'; Ret = $null; Throws = $false; Want = $false },
                 @{ Name = 'throw'; Ret = 'OK'; Throws = $true; Want = $false })) {
-            $rig = New-StepRig; $s = New-JoinDomainSession; $s.Job = $rig.Job
+            $rig = New-StepRig; $s = New-TestSession; $s.Job = $rig.Job
             $rig.ConfirmReturn = $case.Ret; $rig.ConfirmThrows = $case.Throws
             $rig.Queue.Add([pscustomobject]@{ Level = 'Confirm'; Message = 'Hãy lưu việc; máy sẽ khởi động lại. Vào domain corp.example.local?' })
             $r = $null
@@ -452,7 +504,7 @@ BeforeAll {
     function Invoke-RefStep {
         param([hashtable]$A, [string]$Fault = '')
         $s = $A.Session; $seams = $A.Seams; $office = [bool]$A.OfficeRunning
-        $lockEarly = Get-JoinDomainLock -Session $s -OfficeRunning $office
+        $lockEarly = Get-RefLock -Session $s -OfficeRunning $office
         $log = New-Object System.Collections.Generic.List[string]
         $status = [string]$s.Status; $restart = $null
         if ($s.Pending) { $s.Pending = $false; $s.CountdownActive = $true; $s.CountdownStartedAt = & $seams.Now }
@@ -461,9 +513,9 @@ BeforeAll {
             $drain = {
                 foreach ($m in @(& $seams.GetMessages -Job $job)) {
                     if ([string]$m.Level -eq 'Confirm') {
-                        $spec = Get-JoinDomainConfirmSpec -Text ([string]$m.Message)
+                        $spec = Get-RefConfirmSpec -Text ([string]$m.Message)
                         $ans = $false; $dr = $null
-                        try { $dr = & $seams.Confirm -Spec $spec; $ans = ConvertTo-JoinDomainConfirmAnswer -DialogResult $dr } catch { $ans = $false }
+                        try { $dr = & $seams.Confirm -Spec $spec; $ans = ConvertTo-RefConfirmAnswer -DialogResult $dr } catch { $ans = $false }
                         if ($Fault -eq 'ConfirmDefaultYes') { $ans = ("$dr" -ne 'Cancel') }
                         & $seams.SetAnswer -Job $job -Answer $ans
                     }
@@ -488,24 +540,24 @@ BeforeAll {
         }
         if ($s.CountdownActive) {
             $elapsed = ((& $seams.Now) - $s.CountdownStartedAt).TotalSeconds
-            $c = Get-JoinDomainCountdown -ElapsedSeconds $elapsed
+            $c = Get-RefCountdown -ElapsedSeconds $elapsed
             $done = [bool]$c.Done
             if ($Fault -eq 'EarlyRestart') { $done = ($elapsed -ge 14) }
             if ($done) {
                 if ($Fault -ne 'RepeatRestart') { $s.CountdownActive = $false }
-                $restart = Invoke-JoinDomainRestart -Restart $seams.Restart
+                $restart = Invoke-RefRestart -Restart $seams.Restart
                 $status = if ($restart.Success) { 'Đang khởi động lại máy...' } else { [string]$restart.Message }
             }
             else { $status = "Đã vào domain thành công. Máy sẽ khởi động lại sau $($c.Remaining) giây." }
         }
-        $lock = if ($Fault -eq 'StaleLock') { $lockEarly } else { Get-JoinDomainLock -Session $s -OfficeRunning $office }
+        $lock = if ($Fault -eq 'StaleLock') { $lockEarly } else { Get-RefLock -Session $s -OfficeRunning $office }
         [pscustomobject]@{ Log = @($log); Status = $status; Lock = $lock; Restart = $restart }
     }
     function Invoke-RefStop {
         param([hashtable]$A, [string]$Fault = '')
         $s = $A.Session
         if ($Fault -ne 'StopNoop') { $s.CountdownActive = $false }
-        [pscustomobject]@{ Status = 'Đã hủy khởi động lại. Máy đã vào domain; hãy tự khởi động lại khi tiện.'; Lock = (Get-JoinDomainLock -Session $s -OfficeRunning ([bool]$A.OfficeRunning)) }
+        [pscustomobject]@{ Status = 'Đã hủy khởi động lại. Máy đã vào domain; hãy tự khởi động lại khi tiện.'; Lock = (Get-RefLock -Session $s -OfficeRunning ([bool]$A.OfficeRunning)) }
     }
 }
 
@@ -561,18 +613,19 @@ Describe 'TC-6 ngan sach thoi gian phan giai + lien lac (seam gia + dong ho gia,
         @($v).Count | Should -Be 0 -Because ($v -join '; ')
     }
     It 'mau co loi <Fault> bi bo kiem bat (<Tag>)' -ForEach @(
-        @{ Fault = 'Fixed2500'; Tag = 'R1' }       # seam co dinh 2500 ms
-        @{ Fault = 'IgnoreTimeoutSec'; Tag = 'R2' }
-        @{ Fault = 'NotShrinking'; Tag = 'R2' }
-        @{ Fault = 'NoBudgetCheck'; Tag = 'R3' }
-        @{ Fault = 'NoCap4'; Tag = 'R5' }
-        @{ Fault = 'NoStopOnSuccess'; Tag = 'R4' }
-        @{ Fault = 'ResolveThrowCrash'; Tag = 'R6' }
-        @{ Fault = 'TcpThrowCrash'; Tag = 'R7' }
+        @{ Fault = 'Fixed2500'; Tag = 'R1'; Re = 'xin 2500 ms' }       # seam co dinh 2500 ms
+        @{ Fault = 'IgnoreTimeoutSec'; Tag = 'R2'; Re = 'vuot ngan sach|bi xin' }
+        @{ Fault = 'NotShrinking'; Tag = 'R2'; Re = 'khong giam dan' }
+        @{ Fault = 'NoBudgetCheck'; Tag = 'R3'; Re = 'chi con 0 ms' }
+        @{ Fault = 'NoCap4'; Tag = 'R5'; Re = 'goi TCP 6 lan' }
+        @{ Fault = 'NoStopOnSuccess'; Tag = 'R4'; Re = 'goi TCP 3 lan' }
+        @{ Fault = 'ResolveThrowCrash'; Tag = 'R6'; Re = 'nem loi: DNS loi gia' }
+        @{ Fault = 'TcpThrowCrash'; Tag = 'R7'; Re = 'nem loi: TCP loi gia' }
     ) {
-        $f = $Fault
-        $v = Get-ReachableViolations -Impl { param($A) Invoke-RefReachable -A $A -Fault $f }.GetNewClosure()
-        @($v | Where-Object { $_ -like "$Tag*" }).Count | Should -BeGreaterThan 0 -Because "mau '$Fault' phai bi bat o kich ban $Tag; vi pham: $($v -join '; ')"
+        $script:MutFault = $Fault
+        $v = Get-ReachableViolations -Impl { param($A) Invoke-RefReachable -A $A -Fault $script:MutFault }
+        @($v | Where-Object { $_ -like "$Tag*" -and $_ -match $Re }).Count | Should -BeGreaterThan 0 -Because "mau '$Fault' phai bi bat o kich ban $Tag voi ly do khop /$Re/; vi pham: $($v -join '; ')"
+        @($v | Where-Object { $_ -match 'is not recognized|CommandNotFoundException' }).Count | Should -Be 0 -Because "mau '$Fault' khong duoc bi bat vi bo kiem goi ham khong ton tai: $($v -join '; ')"
     }
     It 'luong Join: phan giai an het 15 giay tren dong ho gia -> Unreachable, khong hoi xac nhan, khong join, khong khoi dong lai, khong xin seam qua 15 giay' {
         Set-BaselineMocks
@@ -644,7 +697,7 @@ Describe 'TC-8 hop xac nhan: dac ta hop thoai + doi ket qua nut bam (ham thuan)'
 
 Describe 'TC-2/TC-7/TC-8/TC-11 bam nut Join: Invoke-JoinDomainClick (seam ClearInputs + StartJob)' {
     It 'ham that: hop le -> xoa o roi moi tao job, job nhan PSCredential dung; sai dau vao/dang ban -> khong xoa, khong job; StartJob loi -> bao khong lo bi mat' {
-        $v = Get-ClickViolations -Impl { param($A) Invoke-JoinDomainClick @A }
+        $v = Get-ClickViolations -Impl { param($A) Invoke-JoinDomainClick @A } -ErrFn { param($D, $A, $P) Get-JoinDomainInputErrors -Domain $D -Account $A -Password $P }
         @($v).Count | Should -Be 0 -Because ($v -join '; ')
     }
     It 'mau dung tham chieu trong test cung sach vi pham (bo kiem khong qua gat)' {
@@ -652,19 +705,20 @@ Describe 'TC-2/TC-7/TC-8/TC-11 bam nut Join: Invoke-JoinDomainClick (seam ClearI
         @($v).Count | Should -Be 0 -Because ($v -join '; ')
     }
     It 'mau co loi <Fault> bi bo kiem bat (<Tag>) — <Why>' -ForEach @(
-        @{ Fault = 'ReturnBlocksStart'; Tag = 'C1'; Why = 'TC-7: return chan duong Start' }
-        @{ Fault = 'IgnoreCountdownBusy'; Tag = 'C5'; Why = 'TC-11: bo ket qua Test-JoinDomainBusy (dem nguoc khong khoa)' }
-        @{ Fault = 'StaleLock'; Tag = 'C1'; Why = 'TC-11: trang thai khoa tinh truoc/bi cu sau khi doi trang thai' }
-        @{ Fault = 'ClearAfterStart'; Tag = 'C1'; Why = 'xoa o sau khi tao job' }
-        @{ Fault = 'NoClear'; Tag = 'C1'; Why = 'khong xoa o' }
-        @{ Fault = 'ClearOnErrors'; Tag = 'C3'; Why = 'xoa o khi loi dau vao' }
-        @{ Fault = 'StartThrowPropagates'; Tag = 'C7'; Why = 'StartJob loi lam sap handler' }
-        @{ Fault = 'StartMessageEchoesSecret'; Tag = 'C7'; Why = 'thong bao loi lo bi mat' }
-        @{ Fault = 'IgnoreBusyEntirely'; Tag = 'C4'; Why = 'bam lap luc dang join van tao job' }
+        @{ Fault = 'ReturnBlocksStart'; Tag = 'C1'; Re = 'thu tu goi seam'; Why = 'TC-7: return chan duong Start' }
+        @{ Fault = 'IgnoreCountdownBusy'; Tag = 'C5'; Re = 'Action ''Start'', can ''Ignore'''; Why = 'TC-11: bo ket qua Test-JoinDomainBusy (dem nguoc khong khoa)' }
+        @{ Fault = 'StaleLock'; Tag = 'C1'; Re = 'Lock\.JoinEnabled'; Why = 'TC-11: trang thai khoa tinh truoc/bi cu sau khi doi trang thai' }
+        @{ Fault = 'ClearAfterStart'; Tag = 'C1'; Re = '''start,clear'''; Why = 'xoa o sau khi tao job' }
+        @{ Fault = 'NoClear'; Tag = 'C1'; Re = '''start'', can ''clear,start'''; Why = 'khong xoa o' }
+        @{ Fault = 'ClearOnErrors'; Tag = 'C3'; Re = '''clear'', can '''''; Why = 'xoa o khi loi dau vao' }
+        @{ Fault = 'StartThrowPropagates'; Tag = 'C7'; Re = 'nem loi: khong tao duoc job'; Why = 'StartJob loi lam sap handler' }
+        @{ Fault = 'StartMessageEchoesSecret'; Tag = 'C7'; Re = 'chua bi mat'; Why = 'thong bao loi lo bi mat' }
+        @{ Fault = 'IgnoreBusyEntirely'; Tag = 'C4'; Re = 'Action ''Start'', can ''Ignore'''; Why = 'bam lap luc dang join van tao job' }
     ) {
-        $f = $Fault
-        $v = Get-ClickViolations -Impl { param($A) Invoke-RefClick -A $A -Fault $f }.GetNewClosure()
-        @($v | Where-Object { $_ -like "$Tag*" }).Count | Should -BeGreaterThan 0 -Because "mau '$Fault' phai bi bat o kich ban $Tag; vi pham: $($v -join '; ')"
+        $script:MutFault = $Fault
+        $v = Get-ClickViolations -Impl { param($A) Invoke-RefClick -A $A -Fault $script:MutFault }
+        @($v | Where-Object { $_ -like "$Tag*" -and $_ -match $Re }).Count | Should -BeGreaterThan 0 -Because "mau '$Fault' phai bi bat o kich ban $Tag voi ly do khop /$Re/; vi pham: $($v -join '; ')"
+        @($v | Where-Object { $_ -match 'is not recognized|CommandNotFoundException' }).Count | Should -Be 0 -Because "mau '$Fault' khong duoc bi bat vi bo kiem goi ham khong ton tai: $($v -join '; ')"
     }
     It 'New-JoinDomainSession: phien moi ranh (khong job, khong dem nguoc) va moi phien la doi tuong rieng' {
         $a = New-JoinDomainSession; $b = New-JoinDomainSession
@@ -719,24 +773,26 @@ Describe 'TC-8/TC-9/TC-11 vong doi phien: job -> (xac nhan) -> ket qua -> dem ng
         @($v).Count | Should -Be 0 -Because ($v -join '; ')
     }
     It 'mau co loi <Fault> bi bo kiem bat (<Tag>) — <Why>' -ForEach @(
-        @{ Fault = 'NoCountdownOnDone'; Tag = 'L2'; Why = 'TC-11: ho giua job xong va dem nguoc (nut mo luc do)' }
-        @{ Fault = 'StaleLock'; Tag = 'L3'; Why = 'TC-11: trang thai khoa tinh truoc khi doi trang thai (Update sau return) -> nhip het dem nguoc con khoa' }
-        @{ Fault = 'RestartOnFailure'; Tag = 'L5'; Why = 'TC-9: join that bai van khoi dong lai' }
-        @{ Fault = 'EarlyRestart'; Tag = 'L3'; Why = 'TC-9: khoi dong lai truoc 15 giay' }
-        @{ Fault = 'RepeatRestart'; Tag = 'L3'; Why = 'TC-9: khoi dong lai lap lai' }
-        @{ Fault = 'CloseThrowPropagates'; Tag = 'L9'; Why = 'Close loi lam sap nhip Timer' }
-        @{ Fault = 'ConfirmDefaultYes'; Tag = 'L10'; Why = 'TC-8: tra loi khac OK van la dong y' }
-        @{ Fault = 'EchoErrorMessage'; Tag = 'L8'; Why = 'TC-10: in nguyen van loi nen (co the chua bi mat)' }
+        @{ Fault = 'NoCountdownOnDone'; Tag = 'L2'; Re = 'dem nguoc phai bat NGAY'; Why = 'TC-11: ho giua job xong va dem nguoc (nut mo luc do)' }
+        @{ Fault = 'StaleLock'; Tag = 'L3'; Re = 'Lock \(Join=False'; Why = 'TC-11: trang thai khoa tinh truoc khi doi trang thai (Update sau return) -> nhip het dem nguoc con khoa' }
+        @{ Fault = 'RestartOnFailure'; Tag = 'L5'; Re = 'khoi dong lai 1 lan o nhanh'; Why = 'TC-9: join that bai van khoi dong lai' }
+        @{ Fault = 'EarlyRestart'; Tag = 'L3'; Re = 'truoc 15 giay'; Why = 'TC-9: khoi dong lai truoc 15 giay' }
+        @{ Fault = 'RepeatRestart'; Tag = 'L3'; Re = 'lap lai'; Why = 'TC-9: khoi dong lai lap lai' }
+        @{ Fault = 'CloseThrowPropagates'; Tag = 'L9'; Re = 'nem loi: close loi'; Why = 'Close loi lam sap nhip Timer' }
+        @{ Fault = 'ConfirmDefaultYes'; Tag = 'L10'; Re = 'dap an chuyen cho job'; Why = 'TC-8: tra loi khac OK van la dong y' }
+        @{ Fault = 'EchoErrorMessage'; Tag = 'L8'; Re = 'in nguyen van loi nen'; Why = 'TC-10: in nguyen van loi nen (co the chua bi mat)' }
     ) {
         $script:StepFault = $Fault
         $impl = @{ Step = { param($A) Invoke-RefStep -A $A -Fault $script:StepFault }; Stop = { param($A) Invoke-RefStop -A $A } }
         $v = Get-LifecycleViolations -Impl $impl
-        @($v | Where-Object { $_ -like "$Tag*" }).Count | Should -BeGreaterThan 0 -Because "mau '$Fault' phai bi bat o kich ban $Tag; vi pham: $($v -join '; ')"
+        @($v | Where-Object { $_ -like "$Tag*" -and $_ -match $Re }).Count | Should -BeGreaterThan 0 -Because "mau '$Fault' phai bi bat o kich ban $Tag voi ly do khop /$Re/; vi pham: $($v -join '; ')"
+        @($v | Where-Object { $_ -match 'is not recognized|CommandNotFoundException' }).Count | Should -Be 0 -Because "mau '$Fault' khong duoc bi bat vi bo kiem goi ham khong ton tai: $($v -join '; ')"
     }
     It 'mau co loi StopNoop (nut Huy khoi dong lai khong dung dem nguoc) bi bat (L7)' {
         $impl = @{ Step = { param($A) Invoke-RefStep -A $A }; Stop = { param($A) Invoke-RefStop -A $A -Fault 'StopNoop' } }
         $v = Get-LifecycleViolations -Impl $impl
-        @($v | Where-Object { $_ -like 'L7*' }).Count | Should -BeGreaterThan 0 -Because ($v -join '; ')
+        @($v | Where-Object { $_ -like 'L7*' -and $_ -match 'dem nguoc van con' }).Count | Should -BeGreaterThan 0 -Because ($v -join '; ')
+        @($v | Where-Object { $_ -match 'is not recognized|CommandNotFoundException' }).Count | Should -Be 0 -Because ($v -join '; ')
     }
     It 'Invoke-JoinDomainRestart -Restart: dung seam duoc truyen (khong goi Restart-JoinDomainComputer that), thanh cong -> Success, that bai -> thong bao thu cong, khong nem loi' {
         Set-BaselineMocks

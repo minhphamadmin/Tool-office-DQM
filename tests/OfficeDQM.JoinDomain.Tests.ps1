@@ -219,6 +219,20 @@ Describe 'TC-7 dinh dang tai khoan: chi DOMAIN\user va user@domain' {
         @{ Label = 'domain dau cham cuoi dang \'; A = 'corp.local.\admin' },
         @{ Label = 'user 257 ky tu'; A = 'CORP\' + ('a' * 257) }
     ) { Test-JoinDomainAccount -Account $A | Should -BeFalse }
+    It 'moi ky tu cam trong phan user (spec: khoang trang/dieu khien/\ @ " / [ ] : ; | = , + * ? < >) -> sai dinh dang, ca dang DOMAIN\user va user@domain: <Label>' -ForEach @(
+        @{ Label = 'dau ;'; Ch = ';' }, @{ Label = 'dau ='; Ch = '=' }, @{ Label = 'dau +'; Ch = '+' }, @{ Label = 'dau *'; Ch = '*' },
+        @{ Label = 'dau ?'; Ch = '?' }, @{ Label = 'dau <'; Ch = '<' }, @{ Label = 'dau >'; Ch = '>' }, @{ Label = 'dau /'; Ch = '/' },
+        @{ Label = 'dau :'; Ch = ':' }, @{ Label = 'dau ,'; Ch = ',' }, @{ Label = 'dau ['; Ch = '[' }, @{ Label = 'dau ]'; Ch = ']' },
+        @{ Label = 'dau "'; Ch = '"' }, @{ Label = 'dau |'; Ch = '|' }, @{ Label = 'dau cach'; Ch = ' ' }, @{ Label = 'tab'; Ch = "`t" },
+        @{ Label = 'ky tu dieu khien 0x01'; Ch = [string][char]1 }
+    ) {
+        Test-JoinDomainAccount -Account ('CORP\a' + $Ch + 'b') | Should -BeFalse
+        Test-JoinDomainAccount -Account ('a' + $Ch + 'b@corp.local') | Should -BeFalse
+        Test-JoinDomainAccount -Account ('CORP\' + $Ch) | Should -BeFalse
+    }
+    It 'ky tu thuong trong user van hop le (doi chung voi bang cam): <A>' -ForEach @(
+        @{ A = 'CORP\a.b' }, @{ A = 'CORP\a-b' }, @{ A = 'CORP\a_b' }, @{ A = 'CORP\a$' }, @{ A = 'a.b@corp.local' }, @{ A = 'a_b-c@corp.local' }
+    ) { Test-JoinDomainAccount -Account $A | Should -BeTrue }
     It 'user dai dung 256 ky tu van hop le' {
         Test-JoinDomainAccount -Account ('CORP\' + ('a' * 256)) | Should -BeTrue
     }
